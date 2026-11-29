@@ -4,9 +4,8 @@
 signal_scanner.py
 -----------------
 Analysis-only crypto futures signal scanner (NO order execution).
-Balanced ICT + Liquidity Hunt + Fibonacci (0.618-0.705-0.786) engine that
-produces clear Entry, SL, TP1/TP2/TP3, leverage sizing, and actionable analysis
-without overly restrictive trade blocks.
+Combines ICT concepts (BSL/SSL, EQH/EQL, Sweep, Displacement/MSS, FVG, OB, OTE 0.618-0.705-0.786)
+with Layer-3 LTF (5m/1m) entry & SL refinement, Entry, Stop Loss, TP1/TP2/TP3, and analysis.
 """
 from __future__ import annotations
 
@@ -105,7 +104,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/4.0", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-ict/4.1", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -282,7 +281,7 @@ def structure_trend(
 def build_tf(cs: Candles, name: str) -> Dict[str, Any]:
     c, h, l = cs.c, cs.h, cs.l
     at = atr(h, l, c)
-    n_swing = 2 if name in ("4h", "15m", "5m") else 3
+    n_swing = 2 if name in ("4h", "15m", "5m", "1m") else 3
     highs, lows = find_swings(h, l, n_swing)
     st = structure_dir(highs, lows)
     trend = structure_trend(c, highs, lows)
@@ -300,7 +299,7 @@ def build_tf(cs: Candles, name: str) -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------------------
-# ICT & Liquidity Hunt Helpers
+# ICT, Liquidity Hunt & Layer-3 LTF Refinement
 # --------------------------------------------------------------------------
 def ict_liquidity_pools(d: Dict[str, Any], price: float) -> Dict[str, Any]:
     tol = 0.2 * d["atr"]
@@ -461,6 +460,48 @@ def pick_ict_zone(
     return cands[0][2]
 
 
+def ltf_refine_entry(
+    D: Dict[str, Dict[str, Any]],
+    side: str,
+    base_entry: float,
+    base_sl: float,
+    price: float,
+) -> Tuple[float, float, Optional[str]]:
+    """Layer-3 entry refinement on 5m/1m: narrows entry to a fine LTF FVG/OB
+    and tightens SL behind the micro-swing/zone when valid."""
+    ltf_layers: List[Dict[str, Any]] = [D["5m"]]
+    if D.get("1m"):
+        ltf_layers.insert(0, D["1m"])
+
+    for layer in ltf_layers:
+        zones = _zones_for(layer, side)
+        if not zones:
+            continue
+        # Look for an LTF zone close to base_entry and within allowed entry distance
+        band = max(abs(base_entry - base_sl) * 1.2, 0.008 * price)
+        near_zones = [
+            z for z in zones
+            if abs(((z["bottom"] + z["top"]) / 2.0) - base_entry) <= band
+            and abs(((z["bottom"] + z["top"]) / 2.0) - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
+        ]
+        if not near_zones:
+            continue
+        near_zones.sort(key=lambda z: abs(((z["bottom"] + z["top"]) / 2.0) - base_entry))
+        best = near_zones[0]
+        refined_entry = (best["bottom"] + best["top"]) / 2.0
+        buf = 0.25 * layer["atr"]
+        if side == "LONG":
+            cand_sl = best["bottom"] - buf
+            if cand_sl < refined_entry and cand_sl > base_sl and price > cand_sl:
+                return refined_entry, cand_sl, "پالایش لایه ۳ (%s %s)" % (layer["name"], best["kind"])
+        else:
+            cand_sl = best["top"] + buf
+            if cand_sl > refined_entry and cand_sl < base_sl and price < cand_sl:
+                return refined_entry, cand_sl, "پالایش لایه ۳ (%s %s)" % (layer["name"], best["kind"])
+
+    return base_entry, base_sl, None
+
+
 def active_chart_leg(d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     cs: Candles = d["cs"]
     n = len(cs)
@@ -504,7 +545,7 @@ def current_session_fa() -> str:
 
 
 # --------------------------------------------------------------------------
-# Flexible Multi-Target & Entry Builder
+# Balanced Multi-Target & Entry Builder
 # --------------------------------------------------------------------------
 def _build_targets(
     D: Dict[str, Dict[str, Any]],
@@ -538,7 +579,6 @@ def _build_targets(
             for _, p in D[tf_name]["highs"]:
                 if p > entry:
                     cands.append((lbl, p))
-        # Fallback structural targets if swing highs are close
         cands.append(("هدف گام ۱", entry * (1.0 + max(0.6, 1.3 * risk_pct) / 100.0)))
         cands.append(("هدف گام ۲", entry * (1.0 + max(1.1, 2.2 * risk_pct) / 100.0)))
         cands.append(("هدف گام ۳", entry * (1.0 + max(1.8, 3.5 * risk_pct) / 100.0)))
@@ -595,6 +635,7 @@ def _build_analysis_note(
     sweep_obj: Optional[Dict[str, Any]],
     mss_obj: Optional[Dict[str, Any]],
     pd_: Optional[Dict[str, Any]],
+    ltf_tag: Optional[str],
     tp1_lbl: str,
     sl: float,
 ) -> str:
@@ -620,9 +661,10 @@ def _build_analysis_note(
     else:
         trig_txt = "حرکت در موج فعال با ورود روی %s" % model_tag
 
+    ltf_txt = " ورود و حد ضرر با %s بهینه‌سازی شده‌اند." % ltf_tag if ltf_tag else ""
     return (
-        "ستاپ %s (%s)%s؛ %s. تارگت اول به سمت %s چیده شده و با تثبیت فراتر از SL (%s) باطل می‌شود."
-        % (dir_fa, trend_summary, zone_txt, trig_txt, tp1_lbl, fmt_price(sl))
+        "ستاپ %s (%s)%s؛ %s.%s تارگت اول به سمت %s چیده شده و با تثبیت فراتر از SL (%s) باطل می‌شود."
+        % (dir_fa, trend_summary, zone_txt, trig_txt, ltf_txt, tp1_lbl, fmt_price(sl))
     )
 
 
@@ -679,6 +721,11 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
         if price <= sl:
             return None
 
+    # Layer-3 refinement on 5m/1m
+    entry, sl, ltf_tag = ltf_refine_entry(D, side, entry, sl, price)
+    if ltf_tag:
+        model_tag = "%s | %s" % (model_tag, ltf_tag)
+
     dist_pct = (entry - price) / price * 100.0
     if abs(dist_pct) > MAX_ENTRY_DIST_PCT:
         entry = price * (1.0 + (MAX_ENTRY_DIST_PCT * 0.75 * (1.0 if dist_pct >= 0 else -1.0)) / 100.0)
@@ -708,9 +755,11 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
     else:
         status = "منتظر اصلاح به محدوده لانگ (%+.2f%%)" % dist_pct
 
-    analysis_fa = _build_analysis_note(D, side, model_tag, sweep_obj, mss_obj, pd_, tp1_lbl, sl)
-    quality_score = (3 if confluence else 2 if sweep_obj else 1 if mss_obj else 0) * 100 + int(
-        round(rr1 * 10)
+    analysis_fa = _build_analysis_note(D, side, model_tag, sweep_obj, mss_obj, pd_, ltf_tag, tp1_lbl, sl)
+    quality_score = (
+        (3 if confluence else 2 if sweep_obj else 1 if mss_obj else 0) * 100
+        + (20 if ltf_tag else 0)
+        + int(round(rr1 * 10))
     )
 
     return {
@@ -865,7 +914,7 @@ def coin_view_fa(r: Dict[str, Any]) -> str:
 def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]]) -> str:
     lev = max(1.0, min(MAX_LEVERAGE, TARGET_LEVERAGE))
     lines = [
-        "📊 <b>تحلیل زنده ICT، نقدینگی و فیبوناچی</b> — %s" % local_now(),
+        "📊 <b>تحلیل زنده ICT، نقدینگی و فیبوناچی (لایه ۳)</b> — %s" % local_now(),
         "%s | اهرم: <b>%.0fx</b> | سقف فاصله ورود: %.1f%%"
         % (current_session_fa(), lev, MAX_ENTRY_DIST_PCT),
     ]
@@ -906,8 +955,15 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]]) 
 # --------------------------------------------------------------------------
 def analyze_symbol(symbol: str) -> Dict[str, Any]:
     C = {tf: fetch_klines(symbol, tf) for tf in ("4h", "1h", "15m", "5m")}
+    try:
+        C["1m"] = fetch_klines(symbol, "1m", size=120)
+    except ScanError:
+        C["1m"] = None
+
     price = fetch_price(symbol) or C["5m"].c[-1]
-    D = {tf: build_tf(C[tf], tf) for tf in ("4h", "1h", "15m", "5m")}
+    D: Dict[str, Any] = {tf: build_tf(C[tf], tf) for tf in ("4h", "1h", "15m", "5m")}
+    D["1m"] = build_tf(C["1m"], "1m") if C.get("1m") else None
+
     last_close = D["5m"]["close"]
     if abs(price - last_close) / last_close > 0.02:
         price = last_close
