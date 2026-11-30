@@ -5,7 +5,7 @@ signal_scanner.py
 -----------------
 Analysis-only crypto futures signal scanner (NO order execution).
 Combines ICT concepts (BSL/SSL, EQH/EQL, Sweep, Displacement/MSS, FVG, OB, OTE 0.618-0.705-0.786)
-with Layer-3 LTF (5m/1m) entry & SL refinement, Entry, Stop Loss, TP1/TP2/TP3, and analysis.
+with 3-Layer Liquidity & LTF (5m/1m) refinement, Entry, Stop Loss, TP1/TP2/TP3, and analysis.
 """
 from __future__ import annotations
 
@@ -104,7 +104,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/4.1", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-ict/4.2", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -299,7 +299,7 @@ def build_tf(cs: Candles, name: str) -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------------------
-# ICT, Liquidity Hunt & Layer-3 LTF Refinement
+# ICT, Liquidity Hunt & 3-Layer LTF Refinement
 # --------------------------------------------------------------------------
 def ict_liquidity_pools(d: Dict[str, Any], price: float) -> Dict[str, Any]:
     tol = 0.2 * d["atr"]
@@ -460,6 +460,21 @@ def pick_ict_zone(
     return cands[0][2]
 
 
+def ltf_micro_liquidity(layer: Dict[str, Any], side: str, ref_price: float) -> Optional[float]:
+    """Finds the nearest micro liquidity pool (swing high/low) in LTF (5m/1m)
+    relevant for SL placement or target refinement."""
+    if not layer:
+        return None
+    pts = [p for _, p in (layer["lows"] if side == "LONG" else layer["highs"])]
+    if not pts:
+        return None
+    if side == "LONG":
+        below = [p for p in pts if p < ref_price]
+        return max(below) if below else None
+    above = [p for p in pts if p > ref_price]
+    return min(above) if above else None
+
+
 def ltf_refine_entry(
     D: Dict[str, Dict[str, Any]],
     side: str,
@@ -467,37 +482,60 @@ def ltf_refine_entry(
     base_sl: float,
     price: float,
 ) -> Tuple[float, float, Optional[str]]:
-    """Layer-3 entry refinement on 5m/1m: narrows entry to a fine LTF FVG/OB
-    and tightens SL behind the micro-swing/zone when valid."""
+    """Layer-3 (5m/1m) refinement: combines micro-liquidity sweep/levels
+    with fine LTF FVG/OB zones for a tighter entry and logical SL."""
     ltf_layers: List[Dict[str, Any]] = [D["5m"]]
     if D.get("1m"):
         ltf_layers.insert(0, D["1m"])
 
     for layer in ltf_layers:
+        micro_sw = detect_sweep(layer, side, lookback=18)
         zones = _zones_for(layer, side)
-        if not zones:
-            continue
-        # Look for an LTF zone close to base_entry and within allowed entry distance
-        band = max(abs(base_entry - base_sl) * 1.2, 0.008 * price)
-        near_zones = [
-            z for z in zones
-            if abs(((z["bottom"] + z["top"]) / 2.0) - base_entry) <= band
-            and abs(((z["bottom"] + z["top"]) / 2.0) - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
-        ]
-        if not near_zones:
-            continue
-        near_zones.sort(key=lambda z: abs(((z["bottom"] + z["top"]) / 2.0) - base_entry))
-        best = near_zones[0]
-        refined_entry = (best["bottom"] + best["top"]) / 2.0
-        buf = 0.25 * layer["atr"]
-        if side == "LONG":
-            cand_sl = best["bottom"] - buf
-            if cand_sl < refined_entry and cand_sl > base_sl and price > cand_sl:
-                return refined_entry, cand_sl, "پالایش لایه ۳ (%s %s)" % (layer["name"], best["kind"])
-        else:
-            cand_sl = best["top"] + buf
-            if cand_sl > refined_entry and cand_sl < base_sl and price < cand_sl:
-                return refined_entry, cand_sl, "پالایش لایه ۳ (%s %s)" % (layer["name"], best["kind"])
+        band = max(abs(base_entry - base_sl) * 1.3, 0.01 * price)
+
+        if zones:
+            near_zones = [
+                z for z in zones
+                if abs(((z["bottom"] + z["top"]) / 2.0) - base_entry) <= band
+                and abs(((z["bottom"] + z["top"]) / 2.0) - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
+            ]
+            if near_zones:
+                near_zones.sort(key=lambda z: abs(((z["bottom"] + z["top"]) / 2.0) - base_entry))
+                best = near_zones[0]
+                refined_entry = (
+                    best["top"] - 0.25 * (best["top"] - best["bottom"])
+                    if side == "LONG"
+                    else best["bottom"] + 0.25 * (best["top"] - best["bottom"])
+                )
+                buf = 0.25 * layer["atr"]
+                micro_lvl = ltf_micro_liquidity(layer, side, refined_entry)
+                if side == "LONG":
+                    anchor_low = min(best["bottom"], micro_sw["extreme"]) if micro_sw else best["bottom"]
+                    if micro_lvl is not None and abs(micro_lvl - anchor_low) <= 1.2 * layer["atr"]:
+                        anchor_low = min(anchor_low, micro_lvl)
+                    cand_sl = anchor_low - buf
+                    if cand_sl < refined_entry and cand_sl > base_sl and price > cand_sl:
+                        sw_note = " + Sweep لایه۳" if micro_sw else ""
+                        return refined_entry, cand_sl, "لایه ۳ (%s %s%s)" % (layer["name"], best["kind"], sw_note)
+                else:
+                    anchor_high = max(best["top"], micro_sw["extreme"]) if micro_sw else best["top"]
+                    if micro_lvl is not None and abs(micro_lvl - anchor_high) <= 1.2 * layer["atr"]:
+                        anchor_high = max(anchor_high, micro_lvl)
+                    cand_sl = anchor_high + buf
+                    if cand_sl > refined_entry and cand_sl < base_sl and price < cand_sl:
+                        sw_note = " + Sweep لایه۳" if micro_sw else ""
+                        return refined_entry, cand_sl, "لایه ۳ (%s %s%s)" % (layer["name"], best["kind"], sw_note)
+
+        if micro_sw and abs(micro_sw["level"] - base_entry) <= band:
+            buf = 0.25 * layer["atr"]
+            if side == "LONG":
+                cand_sl = micro_sw["extreme"] - buf
+                if cand_sl < base_entry and cand_sl > base_sl and price > cand_sl:
+                    return base_entry, cand_sl, "لایه ۳ (%s Micro-Sweep)" % layer["name"]
+            else:
+                cand_sl = micro_sw["extreme"] + buf
+                if cand_sl > base_entry and cand_sl < base_sl and price < cand_sl:
+                    return base_entry, cand_sl, "لایه ۳ (%s Micro-Sweep)" % layer["name"]
 
     return base_entry, base_sl, None
 
@@ -649,19 +687,23 @@ def _build_analysis_note(
     zone_txt = " در ناحیه %s" % pd_["zone"] if pd_ else ""
 
     if sweep_obj and mss_obj:
-        trig_txt = "شکار نقدینگی %s (%s) همراه با تغییر ساختار و Displacement" % (
+        trig_txt = "لایه ۱–۲: شکار نقدینگی %s (%s) همراه با MSS و Displacement" % (
             sweep_obj["pool_type"], sweep_obj["tf"]
         )
     elif sweep_obj:
-        trig_txt = "شکار نقدینگی %s (%s) و آماده واکنش در %s" % (
+        trig_txt = "لایه ۱–۲: شکار نقدینگی %s (%s) با هدف واکنش در %s" % (
             sweep_obj["pool_type"], sweep_obj["tf"], model_tag
         )
     elif mss_obj:
-        trig_txt = "شکست ساختار (MSS) در %s با هدف اصلاح به %s" % (mss_obj["tf"], model_tag)
+        trig_txt = "لایه ۱–۲: شکست ساختار (MSS) در %s با هدف اصلاح به %s" % (mss_obj["tf"], model_tag)
     else:
-        trig_txt = "حرکت در موج فعال با ورود روی %s" % model_tag
+        trig_txt = "لایه ۱–۲: حرکت در موج فعال با ورود روی %s" % model_tag
 
-    ltf_txt = " ورود و حد ضرر با %s بهینه‌سازی شده‌اند." % ltf_tag if ltf_tag else ""
+    ltf_txt = (
+        " لایه ۳: ورود و حد ضرر با %s پالایش شده‌اند." % ltf_tag
+        if ltf_tag
+        else " لایه ۳: از ناحیه اصلی استفاده شده است."
+    )
     return (
         "ستاپ %s (%s)%s؛ %s.%s تارگت اول به سمت %s چیده شده و با تثبیت فراتر از SL (%s) باطل می‌شود."
         % (dir_fa, trend_summary, zone_txt, trig_txt, ltf_txt, tp1_lbl, fmt_price(sl))
@@ -914,7 +956,7 @@ def coin_view_fa(r: Dict[str, Any]) -> str:
 def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]]) -> str:
     lev = max(1.0, min(MAX_LEVERAGE, TARGET_LEVERAGE))
     lines = [
-        "📊 <b>تحلیل زنده ICT، نقدینگی و فیبوناچی (لایه ۳)</b> — %s" % local_now(),
+        "📊 <b>تحلیل زنده ICT، نقدینگی و فیبوناچی (۳ لایه)</b> — %s" % local_now(),
         "%s | اهرم: <b>%.0fx</b> | سقف فاصله ورود: %.1f%%"
         % (current_session_fa(), lev, MAX_ENTRY_DIST_PCT),
     ]
