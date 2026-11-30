@@ -1,3 +1,4 @@
+
 from datetime import datetime, timezone
 import html
 import json
@@ -21,7 +22,7 @@ def _safe(value) -> str:
 
 def _format_number(value, precision: int = 8) -> str:
     if value is None:
-        return "N/A"
+        return "نامشخص"
 
     try:
         number = float(value)
@@ -30,24 +31,34 @@ def _format_number(value, precision: int = 8) -> str:
             float("inf"),
             float("-inf"),
         ):
-            return "N/A"
+            return "نامشخص"
 
         return f"{number:.{precision}f}".rstrip("0").rstrip(".")
 
     except (TypeError, ValueError, OverflowError):
-        return "N/A"
+        return "نامشخص"
 
 
 def _status_label(status: str) -> str:
     labels = {
         "CONFIRMED": "تأییدشده",
         "CONDITIONAL": "مشروط",
-        "NO_TRADE": "ورود نکن (NO TRADE)",
+        "NO_TRADE": "ورود نکن",
         "INSUFFICIENT_DATA": "داده ناکافی",
         "SIGNAL": "سیگنال",
     }
 
     return labels.get(str(status), str(status))
+
+
+def _bias_fa(bias: str) -> str:
+    mapping = {
+        "BULLISH": "صعودی",
+        "BEARISH": "نزولی",
+        "RANGE": "رنج",
+        "UNAVAILABLE": "نامشخص",
+    }
+    return mapping.get(str(bias), str(bias))
 
 
 def _format_direction_block(
@@ -77,13 +88,13 @@ def _format_direction_block(
 
     else:
         entry_str = (
-            f"{_format_number(setup.entry_low)} - "
+            f"{_format_number(setup.entry_low)} تا "
             f"{_format_number(setup.entry_high)}"
             if (
                 setup.entry_low is not None
                 and setup.entry_high is not None
             )
-            else "N/A"
+            else "نامشخص"
         )
 
         lines.append(
@@ -101,14 +112,14 @@ def _format_direction_block(
         )
 
         lines.append(
-            f"    - Risk/Reward: "
+            f"    - نسبت سود به زیان (R/R): "
             f"TP1={_format_number(setup.rr_tp1, 2)}R"
             f" | TP2={_format_number(setup.rr_tp2, 2)}R"
         )
 
         lines.append(
-            "    - اندازه موقعیت: صرفاً محاسباتی؛ "
-            "اجرای سفارش غیرفعال است"
+            "    - اندازه پوزیشن: صرفاً محاسباتی؛ "
+            "ارسال سفارش خودکار غیرفعال است"
         )
 
     if setup.rationale:
@@ -121,7 +132,7 @@ def _format_direction_block(
 
     if setup.activation_conditions:
         lines.append(
-            "    - شرایط فعال‌شدن: "
+            "    - شرط ورود: "
             + "؛ ".join(
                 str(item)
                 for item in setup.activation_conditions
@@ -130,7 +141,7 @@ def _format_direction_block(
 
     if setup.invalidation_conditions:
         lines.append(
-            "    - شرایط باطل‌شدن: "
+            "    - شرط باطل‌شدن: "
             + "؛ ".join(
                 str(item)
                 for item in setup.invalidation_conditions
@@ -228,15 +239,14 @@ def format_text_report(report: ScanReport) -> str:
 
     lines: List[str] = [
         "============================================================",
-        "گزارش اسکنر فیوچرز ارز دیجیتال (Perpetual SMC & 3-Layer)",
+        "گزارش اسکنر فیوچرز ارز دیجیتال (SMC چندتایم‌فریمه و لایه ۳)",
         f"زمان تولید (UTC): {report.generated_at_utc}",
         (
-            f"منبع اصلی: {report.primary_exchange}"
-            f" | پشتیبان: {report.fallback_exchange}"
+            f"منبع کندل و مشتقه: {report.primary_exchange}"
         ),
         (
-            f"ریسک هدف: {report.risk_per_trade_pct}%"
-            " | معاملات واقعی: غیرفعال (فقط تحلیل)"
+            f"ریسک هدف هر معامله: {report.risk_per_trade_pct}%"
+            " | اجرای سفارش: غیرفعال (صرفاً تحلیلی)"
         ),
         (
             f"تعداد ارزها: {report.total_coins}"
@@ -247,11 +257,11 @@ def format_text_report(report: ScanReport) -> str:
         (
             f"LONG مشروط: {conditional_long}"
             f" | SHORT مشروط: {conditional_short}"
-            f" | موارد دارای داده ناکافی: {insufficient}"
+            f" | داده ناکافی: {insufficient}"
         ),
         (
-            "توجه: امتیاز همگرایی احتمال برد نیست؛ "
-            "این گزارش سفارش معاملاتی ارسال نمی‌کند."
+            "توجه: امتیاز همگرایی به معنای احتمال برد قطعی نیست؛ "
+            "تصمیم نهایی با بررسی چارت و مدیریت ریسک شماست."
         ),
         "============================================================",
     ]
@@ -267,27 +277,27 @@ def format_text_report(report: ScanReport) -> str:
         )
 
     for coin in report.coins:
-        tf_str = ", ".join(
-            f"{key}:{value}"
+        tf_str = " / ".join(
+            f"{key}:{_bias_fa(value)}"
             for key, value in coin.timeframe_bias.items()
         )
 
         funding = (
             f"{coin.funding_rate:.6f}"
             if coin.funding_rate is not None
-            else "دریافت نشد"
+            else "نامشخص"
         )
 
         spread = (
             f"{coin.spread_pct:.4f}%"
             if coin.spread_pct is not None
-            else "N/A"
+            else "نامشخص"
         )
 
         tradeable = (
             "قابل بررسی"
             if coin.market_tradeable
-            else "غیرقابل معامله / NO TRADE"
+            else "محدود / احتیاط"
         )
 
         candle_source, context_source = _coin_sources(coin)
@@ -295,17 +305,16 @@ def format_text_report(report: ScanReport) -> str:
         lines.append("")
         lines.append(
             f"ارز: {coin.symbol}USDT"
-            f" | وضعیت بازار: {tradeable}"
+            f" | وضعیت: {tradeable}"
         )
 
         lines.append(
-            f"  منبع کندل: {candle_source}"
-            f" | منبع اطلاعات مشتقه: {context_source}"
+            f"  منبع داده: کندل={candle_source}"
+            f" | مشتقه={context_source}"
         )
 
         lines.append(
-            f"  تایم‌فریم‌ها: [{tf_str}]"
-            f" | هم‌جهتی: {coin.mtf_alignment}"
+            f"  ساختار تایم‌فریم‌ها: [{tf_str}]"
             f" | Funding: {funding}"
             f" | Spread: {spread}"
         )
@@ -374,8 +383,6 @@ def save_reports(
 
     return json_path, txt_path
 
-
-# ---------------- TELEGRAM HTML MESSAGE SPLITTING ----------------
 
 def _split_telegram_message(
     text: str,
@@ -505,7 +512,7 @@ def send_telegram_report(
     )
 
     lines = [
-        "📊 <b>گزارش اسکنر فیوچرز (Perpetual SMC + لایه ۳)</b>",
+        "📊 <b>گزارش اسکنر فیوچرز (SMC + پالایش لایه ۳)</b>",
         (
             f"🕒 زمان: "
             f"<code>{_safe(report.generated_at_utc)}</code>"
@@ -527,7 +534,7 @@ def send_telegram_report(
             f"🟡 LONG مشروط: {conditional_long}"
             f" | SHORT مشروط: {conditional_short}"
         ),
-        "<i>امتیاز همگرایی احتمال برد نیست؛ تحلیل صرفاً جهت بررسی است.</i>",
+        "<i>امتیاز همگرایی احتمال برد قطعی نیست؛ تحلیل صرفاً جهت بررسی است.</i>",
     ]
 
     ranked_items: List[Tuple[Tuple[int, float], CoinScanResult, DirectionSetup]] = []
@@ -547,42 +554,43 @@ def send_telegram_report(
 
     for _, coin, setup in ranked_items:
         status = str(setup.status)
+        side_fa = "لانگ (LONG)" if setup.direction == "LONG" else "شورت (SHORT)"
         tf_summary = " / ".join(
-            f"{tf}:{bias}"
+            f"{tf}:{_bias_fa(bias)}"
             for tf, bias in coin.timeframe_bias.items()
             if bias != "UNAVAILABLE"
         )
         funding_txt = (
             f"{coin.funding_rate:.5f}"
             if coin.funding_rate is not None
-            else "N/A"
+            else "نامشخص"
         )
         spread_txt = (
             f"{coin.spread_pct:.3f}%"
             if coin.spread_pct is not None
-            else "N/A"
+            else "نامشخص"
         )
 
         lines.extend([
             "",
             (
                 f"<b>{_safe(coin.symbol)}USDT "
-                f"({_safe(setup.direction)})"
+                f"({_safe(side_fa)})"
                 f" — {_safe(_status_label(status))}</b>"
                 f" | امتیاز: <b>{_safe(setup.confluence_score)}</b>"
             ),
             (
-                f"ساختار: <code>{_safe(tf_summary or coin.mtf_alignment)}</code>"
+                f"ساختار: <code>{_safe(tf_summary or _bias_fa(coin.mtf_alignment))}</code>"
                 f" | Funding: {_safe(funding_txt)}"
                 f" | Spread: {_safe(spread_txt)}"
             ),
             (
                 f"ورود: <code>"
                 f"{_safe(_format_number(setup.entry_low))}"
-                f" - "
+                f" تا "
                 f"{_safe(_format_number(setup.entry_high))}"
                 f"</code>"
-                f" | SL: <code>"
+                f" | حد ضرر (SL): <code>"
                 f"{_safe(_format_number(setup.stop_loss))}"
                 f"</code>"
             ),
@@ -604,19 +612,19 @@ def send_telegram_report(
 
         if setup.activation_conditions:
             lines.append(
-                "فعال‌سازی: "
+                "شرط ورود: "
                 + _safe("؛ ".join(setup.activation_conditions[:2]))
             )
 
         if setup.invalidation_conditions:
             lines.append(
-                "ابطال: "
+                "شرط ابطال: "
                 + _safe("؛ ".join(setup.invalidation_conditions[:2]))
             )
 
         if setup.no_trade_reasons:
             lines.append(
-                "محدودیت‌ها: "
+                "ملاحظات: "
                 + _safe("؛ ".join(setup.no_trade_reasons[:3]))
             )
 
