@@ -104,7 +104,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/4.2", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-ict/4.3", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -461,8 +461,6 @@ def pick_ict_zone(
 
 
 def ltf_micro_liquidity(layer: Dict[str, Any], side: str, ref_price: float) -> Optional[float]:
-    """Finds the nearest micro liquidity pool (swing high/low) in LTF (5m/1m)
-    relevant for SL placement or target refinement."""
     if not layer:
         return None
     pts = [p for _, p in (layer["lows"] if side == "LONG" else layer["highs"])]
@@ -482,8 +480,6 @@ def ltf_refine_entry(
     base_sl: float,
     price: float,
 ) -> Tuple[float, float, Optional[str]]:
-    """Layer-3 (5m/1m) refinement: combines micro-liquidity sweep/levels
-    with fine LTF FVG/OB zones for a tighter entry and logical SL."""
     ltf_layers: List[Dict[str, Any]] = [D["5m"]]
     if D.get("1m"):
         ltf_layers.insert(0, D["1m"])
@@ -503,9 +499,9 @@ def ltf_refine_entry(
                 near_zones.sort(key=lambda z: abs(((z["bottom"] + z["top"]) / 2.0) - base_entry))
                 best = near_zones[0]
                 refined_entry = (
-                    best["top"] - 0.25 * (best["top"] - best["bottom"])
+                    best["top"] - 0.20 * (best["top"] - best["bottom"])
                     if side == "LONG"
-                    else best["bottom"] + 0.25 * (best["top"] - best["bottom"])
+                    else best["bottom"] + 0.20 * (best["top"] - best["bottom"])
                 )
                 buf = 0.25 * layer["atr"]
                 micro_lvl = ltf_micro_liquidity(layer, side, refined_entry)
@@ -731,11 +727,17 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
     pd_ = premium_discount(D, price)
 
     if side == "SHORT":
-        ote_entry = min(price * (1.0 + MAX_ENTRY_DIST_PCT * 0.6 / 100.0), max(price, B + 0.618 * diff))
+        ote_entry = min(price * (1.0 + MAX_ENTRY_DIST_PCT * 0.4 / 100.0), max(price, B + 0.50 * diff))
         ote_sl = max(ote_entry * (1.0 + MIN_STOP_PCT / 100.0), B + 0.786 * diff + 0.25 * atr15)
         if zone:
+            prox_edge = zone["bottom"] + 0.25 * (zone["top"] - zone["bottom"])
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
-            entry = (ote_entry + z_mid) / 2.0 if abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT else ote_entry
+            chosen_z = prox_edge if abs(prox_edge - price) < abs(z_mid - price) else z_mid
+            entry = (
+                0.35 * ote_entry + 0.65 * chosen_z
+                if abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
+                else ote_entry
+            )
             sl = max(ote_sl, zone["top"] + 0.25 * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
@@ -747,11 +749,17 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
         if price >= sl:
             return None
     else:
-        ote_entry = max(price * (1.0 - MAX_ENTRY_DIST_PCT * 0.6 / 100.0), min(price, B - 0.618 * diff))
+        ote_entry = max(price * (1.0 - MAX_ENTRY_DIST_PCT * 0.4 / 100.0), min(price, B - 0.50 * diff))
         ote_sl = min(ote_entry * (1.0 - MIN_STOP_PCT / 100.0), B - 0.786 * diff - 0.25 * atr15)
         if zone:
+            prox_edge = zone["top"] - 0.25 * (zone["top"] - zone["bottom"])
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
-            entry = (ote_entry + z_mid) / 2.0 if abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT else ote_entry
+            chosen_z = prox_edge if abs(prox_edge - price) < abs(z_mid - price) else z_mid
+            entry = (
+                0.35 * ote_entry + 0.65 * chosen_z
+                if abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
+                else ote_entry
+            )
             sl = min(ote_sl, zone["bottom"] - 0.25 * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
