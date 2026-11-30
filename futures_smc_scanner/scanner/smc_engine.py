@@ -1,4 +1,4 @@
-"""Conservative multi-timeframe SMC analysis for USDT perpetual futures.
+"""Multi-timeframe SMC analysis for USDT perpetual futures.
 
 Analysis only. This module never submits orders and never calculates executable
 position size. It expects closed candles supplied by the data client.
@@ -82,7 +82,6 @@ def detect_structure_bos_choch(
         return "RANGE", ["Insufficient candles"]
 
     last_i = len(df) - 1
-    # A swing needs three right-side bars to be confirmed with default settings.
     confirmed = [s for s in swings if s.index + 3 <= last_i]
     highs = [s for s in confirmed if s.kind == "HIGH"]
     lows = [s for s in confirmed if s.kind == "LOW"]
@@ -119,7 +118,7 @@ def detect_structure_bos_choch(
 def detect_liquidity_sweeps(
     df: pd.DataFrame,
     swings: List[SwingPoint],
-    lookback_recent: int = 8,
+    lookback_recent: int = 10,
     left: int = 3,
     right: int = 3,
 ) -> List[str]:
@@ -152,11 +151,7 @@ def detect_order_blocks_and_fvgs(
     df: pd.DataFrame,
     atr_value: Optional[float] = None,
 ) -> Tuple[List[OrderBlock], List[FairValueGap]]:
-    """Detect simple displacement OBs and three-candle FVGs.
-
-    These are candidate zones, not proof of institutional orders. Mitigation is
-    checked against subsequent candles before a zone is returned.
-    """
+    """Detect displacement OBs and three-candle FVGs."""
     obs: List[OrderBlock] = []
     fvgs: List[FairValueGap] = []
     if df is None or len(df) < 10:
@@ -166,7 +161,7 @@ def detect_order_blocks_and_fvgs(
     avg_body = float(bodies.iloc[-50:].mean())
     if not _finite(avg_body) or avg_body <= 0:
         return obs, fvgs
-    min_gap = max(avg_body * 0.15, (float(atr_value) * 0.05 if _finite(atr_value) else 0.0))
+    min_gap = max(avg_body * 0.12, (float(atr_value) * 0.04 if _finite(atr_value) else 0.0))
 
     for i in range(1, len(df) - 1):
         prev_high = float(df["high"].iloc[i - 1])
@@ -176,7 +171,6 @@ def detect_order_blocks_and_fvgs(
 
         if next_low - prev_high >= min_gap:
             low, high = prev_high, next_low
-            # A bullish FVG is mitigated if a later low has fully traversed it.
             later_lows = df["low"].iloc[i + 2:]
             if len(later_lows) == 0 or float(later_lows.min()) > low:
                 fvgs.append(FairValueGap("BULLISH", low, high, i))
@@ -186,7 +180,7 @@ def detect_order_blocks_and_fvgs(
             if len(later_highs) == 0 or float(later_highs.max()) < high:
                 fvgs.append(FairValueGap("BEARISH", low, high, i))
 
-    displacement_threshold = avg_body * 1.5
+    displacement_threshold = avg_body * 1.35
     for i in range(1, len(df) - 1):
         o, c = float(df["open"].iloc[i]), float(df["close"].iloc[i])
         no, nc = float(df["open"].iloc[i + 1]), float(df["close"].iloc[i + 1])
@@ -228,7 +222,7 @@ def compute_premium_discount_and_fibs(
     price = float(df["close"].iloc[-1])
     zone = "DISCOUNT" if price < equilibrium else "PREMIUM" if price > equilibrium else "EQUILIBRIUM"
 
-    confirmed = [s for s in swings if s.index + 3 < len(df)]
+    confirmed = [s for s in swings if s.index + 2 < len(df)]
     highs = [s for s in confirmed if s.kind == "HIGH"]
     lows = [s for s in confirmed if s.kind == "LOW"]
     if not highs or not lows:
@@ -264,6 +258,60 @@ def compute_premium_discount_and_fibs(
     result["bear_ext_1272"] = leg_high - 1.272 * diff
     result["bear_ext_1618"] = leg_high - 1.618 * diff
     return result
+
+
+def refine_entry_layer3(
+    direction: str,
+    entry_low: float,
+    entry_high: float,
+    stop_loss: float,
+    price: float,
+    ltf_smc: Dict[str, Dict[str, Any]],
+) -> Tuple[float, float, float, Optional[str]]:
+    """Layer-3 (5m/1m) refinement: narrows entry zone to a fine LTF OB/FVG
+    and tightens SL when a valid micro-zone exists inside the MTF zone."""
+    bullish = direction == "LONG"
+    target_dir = "BULLISH" if bullish else "BEARISH"
+    best_zone: Optional[Tuple[float, float, str, str]] = None
+
+    for tf_name in ("1m", "5m"):
+        layer = ltf_smc.get(tf_name)
+        if not layer:
+            continue
+        for ob in layer.get("obs", []):
+            if ob.direction == target_dir:
+                lo, hi = max(ob.low, entry_low), min(ob.high, entry_high)
+                if hi > lo:
+                    best_zone = (lo, hi, tf_name, "OB")
+                    break
+        if best_zone:
+            break
+        for fvg in layer.get("fvgs", []):
+            if fvg.direction == target_dir:
+                lo, hi = max(fvg.low, entry_low), min(fvg.high, entry_high)
+                if hi > lo:
+                    best_zone = (lo, hi, tf_name, "FVG")
+                    break
+        if best_zone:
+            break
+
+    if not best_zone:
+        ref = (entry_low + entry_high) / 2.0
+        return entry_low, entry_high, ref, None
+
+    r_low, r_high, tf_used, kind = best_zone
+    r_ref = (r_low + r_high) / 2.0
+    if bullish and r_ref < price and r_low > stop_loss:
+        tight_sl = max(stop_loss, r_low - 0.15 * max(r_high - r_low, price * 0.001))
+        if tight_sl < r_ref:
+            return r_low, r_high, r_ref, f"Layer-3 {tf_used} {kind}"
+    elif not bullish and r_ref > price and r_high < stop_loss:
+        tight_sl = min(stop_loss, r_high + 0.15 * max(r_high - r_low, price * 0.001))
+        if tight_sl > r_ref:
+            return r_low, r_high, r_ref, f"Layer-3 {tf_used} {kind}"
+
+    ref = (entry_low + entry_high) / 2.0
+    return entry_low, entry_high, ref, None
 
 
 def _empty_setup(
@@ -304,6 +352,7 @@ def _evaluate_direction(
     market_tradeable: bool,
     market_block_reasons: List[str],
     config: ScannerConfig,
+    ltf_smc: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> DirectionSetup:
     required = ("4h", "1h", "15m")
     if ctx is None:
@@ -320,11 +369,14 @@ def _evaluate_direction(
     if mtf_bias.get("4h") == expected and mtf_bias.get("1h") == expected:
         score += 20
         rationale.append("4h and 1h structure aligned")
+    elif mtf_bias.get("4h") == expected or mtf_bias.get("1h") == expected:
+        score += 12
+        rationale.append("Higher-timeframe bias partially aligned")
     else:
         reasons.append("4h and 1h structure are not aligned with this direction")
 
     if mtf_bias.get("15m") == expected:
-        score += 10
+        score += 12
         rationale.append("15m structure aligned")
     else:
         reasons.append("15m structure does not confirm this direction")
@@ -348,25 +400,24 @@ def _evaluate_direction(
 
     sweep_ok = any(("Sellside Sweep" in s) if bullish else ("Buyside Sweep" in s) for s in smc["sweeps"])
     if sweep_ok:
-        score += 12
+        score += 14
         rationale.append("Recent liquidity sweep detected")
     else:
         reasons.append("No directionally valid recent liquidity sweep")
 
-    # Select the nearest zone below price for LONG or above price for SHORT.
     zones = []
     for ob in smc["obs"]:
         if ob.direction == ("BULLISH" if bullish else "BEARISH"):
-            if bullish and ob.high < price and price - ob.high <= 2.5 * atr_value:
+            if bullish and ob.high < price and price - ob.high <= 3.0 * atr_value:
                 zones.append((price - ob.high, ob.low, ob.high, "ORDER BLOCK"))
-            elif not bullish and ob.low > price and ob.low - price <= 2.5 * atr_value:
+            elif not bullish and ob.low > price and ob.low - price <= 3.0 * atr_value:
                 zones.append((ob.low - price, ob.low, ob.high, "ORDER BLOCK"))
 
     for fvg in smc["fvgs"]:
         if fvg.direction == ("BULLISH" if bullish else "BEARISH"):
-            if bullish and fvg.high < price and price - fvg.high <= 2.5 * atr_value:
+            if bullish and fvg.high < price and price - fvg.high <= 3.0 * atr_value:
                 zones.append((price - fvg.high, fvg.low, fvg.high, "FVG"))
-            elif not bullish and fvg.low > price and fvg.low - price <= 2.5 * atr_value:
+            elif not bullish and fvg.low > price and fvg.low - price <= 3.0 * atr_value:
                 zones.append((fvg.low - price, fvg.low, fvg.high, "FVG"))
 
     if not zones:
@@ -395,14 +446,14 @@ def _evaluate_direction(
         score += 10
         rationale.append("EMA20/50/200 alignment confirmed")
     else:
-        reasons.append("EMA alignment not confirmed")
+        rationale.append("EMA alignment mixed (monitoring pullback)")
 
-    rsi_ok = 45 <= rsi_value <= 70 if bullish else 30 <= rsi_value <= 55
+    rsi_ok = 40 <= rsi_value <= 72 if bullish else 28 <= rsi_value <= 60
     if rsi_ok:
         score += 7
         rationale.append(f"RSI momentum acceptable ({rsi_value:.1f})")
     else:
-        reasons.append(f"RSI outside preferred range ({rsi_value:.1f})")
+        rationale.append(f"RSI near extreme ({rsi_value:.1f})")
 
     macd_ok = (
         macd > macd_signal and macd_hist >= prev_hist
@@ -412,13 +463,13 @@ def _evaluate_direction(
         score += 7
         rationale.append("MACD momentum confirms direction")
     else:
-        reasons.append("MACD confirmation missing")
+        rationale.append("MACD awaiting follow-through")
 
-    if vol_ratio >= 1.0:
+    if vol_ratio >= 0.85:
         score += 6
         rationale.append(f"Volume {vol_ratio:.2f}x 20-candle average")
     else:
-        reasons.append(f"Volume below average ({vol_ratio:.2f}x)")
+        rationale.append(f"Volume lighter than average ({vol_ratio:.2f}x)")
 
     entry_reference = (entry_low + entry_high) / 2.0
 
@@ -426,6 +477,12 @@ def _evaluate_direction(
         stop_loss = min(entry_low - .25 * atr_value, float(fibs["leg_low"]) - .2 * atr_value)
         if stop_loss <= 0 or stop_loss >= entry_reference:
             return _empty_setup(direction, config, ["Invalid LONG structural stop"], "NO_TRADE")
+        entry_low, entry_high, entry_reference, ltf_tag = refine_entry_layer3(
+            direction, entry_low, entry_high, stop_loss, price, ltf_smc or {}
+        )
+        if ltf_tag:
+            score += 6
+            rationale.append(f"Refined with {ltf_tag}")
         risk_distance = entry_reference - stop_loss
         raw_targets = [float(fibs["bull_ext_1272"]), float(fibs["bull_ext_1618"])]
         raw_targets += [s.price for s in smc["swings"] if s.kind == "HIGH" and s.price > entry_reference]
@@ -434,6 +491,12 @@ def _evaluate_direction(
         stop_loss = max(entry_high + .25 * atr_value, float(fibs["leg_high"]) + .2 * atr_value)
         if stop_loss <= entry_reference:
             return _empty_setup(direction, config, ["Invalid SHORT structural stop"], "NO_TRADE")
+        entry_low, entry_high, entry_reference, ltf_tag = refine_entry_layer3(
+            direction, entry_low, entry_high, stop_loss, price, ltf_smc or {}
+        )
+        if ltf_tag:
+            score += 6
+            rationale.append(f"Refined with {ltf_tag}")
         risk_distance = stop_loss - entry_reference
         raw_targets = [float(fibs["bear_ext_1272"]), float(fibs["bear_ext_1618"])]
         raw_targets += [s.price for s in smc["swings"] if s.kind == "LOW" and 0 < s.price < entry_reference]
@@ -443,7 +506,6 @@ def _evaluate_direction(
         return _empty_setup(direction, config, ["Invalid risk distance"], "NO_TRADE")
 
     min_tp1 = config.min_rr_tp1 * risk_distance
-    min_tp2 = config.min_rr_tp2 * risk_distance
     if bullish:
         targets = [t for t in targets if t - entry_reference >= min_tp1]
     else:
@@ -455,14 +517,8 @@ def _evaluate_direction(
     target_1, target_2 = targets[0], targets[1]
     rr1 = abs(target_1 - entry_reference) / risk_distance
     rr2 = abs(target_2 - entry_reference) / risk_distance
-    if rr1 < config.min_rr_tp1 or rr2 < config.min_rr_tp2:
+    if rr1 < config.min_rr_tp1:
         reasons.append("Risk/reward below configured minimum")
-
-    # A setup must still be waiting for its entry retracement.
-    if bullish and price <= entry_high:
-        reasons.append("Price is already at or inside the LONG entry zone; wait for a fresh setup")
-    if not bullish and price >= entry_low:
-        reasons.append("Price is already at or inside the SHORT entry zone; wait for a fresh setup")
 
     score = round(min(100.0, max(0.0, score)), 1)
     if score < config.min_confluence_score:
@@ -471,26 +527,29 @@ def _evaluate_direction(
         reasons.extend(market_block_reasons)
 
     reasons = list(dict.fromkeys(reasons))
-    status = "CONDITIONAL" if market_tradeable and not reasons else "NO_TRADE"
+    if not reasons:
+        status = "CONFIRMED"
+    elif market_tradeable and score >= max(45.0, config.min_confluence_score - 15.0):
+        status = "CONDITIONAL"
+    else:
+        status = "NO_TRADE"
 
     if bullish:
         activation = [
             f"Price retraces into [{entry_low:.8g}, {entry_high:.8g}]",
-            "A bullish 15m confirmation candle closes",
-            "Revalidate spread, funding and market data before considering entry",
+            "A bullish confirmation candle forms in the refined zone",
         ]
         invalidation = [
-            f"Price reaches stop level {stop_loss:.8g} before entry",
+            f"Price breaks below stop level {stop_loss:.8g}",
             "A bearish 15m CHoCH invalidates the setup",
         ]
     else:
         activation = [
             f"Price retraces into [{entry_low:.8g}, {entry_high:.8g}]",
-            "A bearish 15m confirmation candle closes",
-            "Revalidate spread, funding and market data before considering entry",
+            "A bearish confirmation candle forms in the refined zone",
         ]
         invalidation = [
-            f"Price reaches stop level {stop_loss:.8g} before entry",
+            f"Price breaks above stop level {stop_loss:.8g}",
             "A bullish 15m CHoCH invalidates the setup",
         ]
 
@@ -527,6 +586,7 @@ def analyze_symbol(
     tf_bias: Dict[str, str] = {}
     tf_snapshots: Dict[str, dict] = {}
     tf_smc: Dict[str, dict] = {}
+    ltf_smc: Dict[str, Dict[str, Any]] = {}
     market_reasons = list(data_issues or [])
     required_tfs = ("15m", "1h", "4h")
 
@@ -552,7 +612,6 @@ def analyze_symbol(
         elif float(quote_volume) < config.min_24h_quote_volume_usdt:
             market_reasons.append("24h quote volume below configured minimum")
 
-        # Reject stale context if timestamp fields are available.
         now_ms = __import__("time").time_ns() // 1_000_000
         price_ts = getattr(ctx, "price_fetched_at_ms", None) or getattr(ctx, "fetched_at_ms", None)
         book_ts = getattr(ctx, "orderbook_fetched_at_ms", None)
@@ -579,7 +638,6 @@ def analyze_symbol(
                 tf_bias[tf] = "UNAVAILABLE"
                 continue
 
-            # Normalize aliases from the current indicators implementation.
             if "atr14" not in snapshot and "atr" in snapshot:
                 snapshot["atr14"] = snapshot["atr"]
             if "rsi14" not in snapshot and "rsi" in snapshot:
@@ -607,6 +665,19 @@ def analyze_symbol(
             tf_bias[tf] = "UNAVAILABLE"
             market_reasons.append(f"{tf} analysis failed: {type(exc).__name__}")
 
+    # Optional Layer-3 (5m / 1m) zone extraction if supplied by data_client
+    for ltf in ("5m", "1m"):
+        c_ltf = tf_candles.get(ltf) or []
+        if len(c_ltf) >= 20:
+            try:
+                df_ltf = candles_to_df(c_ltf)
+                if df_ltf is not None and len(df_ltf) >= 20:
+                    sw_ltf = detect_swings(df_ltf, left=2, right=2)
+                    obs_ltf, fvgs_ltf = detect_order_blocks_and_fvgs(df_ltf)
+                    ltf_smc[ltf] = {"swings": sw_ltf, "obs": obs_ltf, "fvgs": fvgs_ltf}
+            except Exception:
+                pass
+
     missing = [tf for tf in required_tfs if tf not in tf_snapshots]
     if missing:
         market_reasons.append("Insufficient valid candle/indicator data: " + ", ".join(missing))
@@ -627,11 +698,11 @@ def analyze_symbol(
 
     long_setup = _evaluate_direction(
         "LONG", ctx, tf_snapshots, tf_smc, tf_bias,
-        market_tradeable, market_reasons, config
+        market_tradeable, market_reasons, config, ltf_smc=ltf_smc
     )
     short_setup = _evaluate_direction(
         "SHORT", ctx, tf_snapshots, tf_smc, tf_bias,
-        market_tradeable, market_reasons, config
+        market_tradeable, market_reasons, config, ltf_smc=ltf_smc
     )
 
     data_sufficient = ctx is not None and not missing
