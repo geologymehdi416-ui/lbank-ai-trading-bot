@@ -52,6 +52,16 @@ def _snapshot_value(snapshot: dict, *names: str, default=None):
     return default
 
 
+def _fa_bias(bias: Optional[str]) -> str:
+    mapping = {
+        "BULLISH": "صعودی",
+        "BEARISH": "نزولی",
+        "RANGE": "رنج",
+        "UNAVAILABLE": "نامشخص",
+    }
+    return mapping.get(str(bias or "UNAVAILABLE"), str(bias))
+
+
 def detect_swings(
     df: pd.DataFrame, left: int = 3, right: int = 3
 ) -> List[SwingPoint]:
@@ -79,14 +89,14 @@ def detect_structure_bos_choch(
 ) -> Tuple[str, List[str]]:
     """Determine swing structure and detect a close crossing the latest level."""
     if df is None or len(df) < 3:
-        return "RANGE", ["Insufficient candles"]
+        return "RANGE", ["تعداد کندل‌ها برای تشخیص ساختار کافی نیست"]
 
     last_i = len(df) - 1
     confirmed = [s for s in swings if s.index + 3 <= last_i]
     highs = [s for s in confirmed if s.kind == "HIGH"]
     lows = [s for s in confirmed if s.kind == "LOW"]
     if len(highs) < 2 or len(lows) < 2:
-        return "RANGE", ["Insufficient confirmed swing points"]
+        return "RANGE", ["سقف و کف تاییدشده کافی وجود ندارد"]
 
     prev_close = float(df["close"].iloc[-2])
     close = float(df["close"].iloc[-1])
@@ -100,19 +110,19 @@ def detect_structure_bos_choch(
     events: List[str] = []
 
     if bull_break:
-        events.append("CHoCH Bullish" if bear_structure else "BOS Bullish")
+        events.append("تغییر ساختار صعودی (CHoCH)" if bear_structure else "شکست ساختار صعودی (BOS)")
     if bear_break:
-        events.append("CHoCH Bearish" if bull_structure else "BOS Bearish")
+        events.append("تغییر ساختار نزولی (CHoCH)" if bull_structure else "شکست ساختار نزولی (BOS)")
 
     if bull_break and not bear_break:
         return "BULLISH", events
     if bear_break and not bull_break:
         return "BEARISH", events
     if bull_structure and not bear_structure:
-        return "BULLISH", ["Higher Highs and Higher Lows"]
+        return "BULLISH", ["ساختار صعودی (سقف و کف بالاتر)"]
     if bear_structure and not bull_structure:
-        return "BEARISH", ["Lower Highs and Lower Lows"]
-    return "RANGE", events or ["Mixed or ranging structure"]
+        return "BEARISH", ["ساختار نزولی (سقف و کف پایین‌تر)"]
+    return "RANGE", events or ["ساختار رنج یا نوسانی"]
 
 
 def detect_liquidity_sweeps(
@@ -136,12 +146,12 @@ def detect_liquidity_sweeps(
 
         for swing in [s for s in prior if s.kind == "HIGH"][-4:]:
             if high > swing.price and close < swing.price:
-                sweeps.append(f"Buyside Sweep at {swing.price:.8g} bar {i}")
+                sweeps.append(f"شکار نقدینگی خرید (Buyside Sweep) روی {swing.price:.8g}")
                 break
 
         for swing in [s for s in prior if s.kind == "LOW"][-4:]:
             if low < swing.price and close > swing.price:
-                sweeps.append(f"Sellside Sweep at {swing.price:.8g} bar {i}")
+                sweeps.append(f"شکار نقدینگی فروش (Sellside Sweep) روی {swing.price:.8g}")
                 break
 
     return sweeps
@@ -282,7 +292,7 @@ def refine_entry_layer3(
             if ob.direction == target_dir:
                 lo, hi = max(ob.low, entry_low), min(ob.high, entry_high)
                 if hi > lo:
-                    best_zone = (lo, hi, tf_name, "OB")
+                    best_zone = (lo, hi, tf_name, "اردربلاک")
                     break
         if best_zone:
             break
@@ -301,16 +311,16 @@ def refine_entry_layer3(
 
     r_low, r_high, tf_used, kind = best_zone
     r_ref = (r_low + r_high) / 2.0
-    min_buffer = price * 0.0025  # at least 0.25% buffer from entry reference
+    min_buffer = price * 0.0025
 
     if bullish and r_ref < price and r_low > stop_loss:
         tight_sl = max(stop_loss, r_low - 0.25 * max(r_high - r_low, price * 0.0015))
         if r_ref - tight_sl >= min_buffer and tight_sl < r_ref:
-            return r_low, r_high, r_ref, f"Layer-3 {tf_used} {kind}"
+            return r_low, r_high, r_ref, f"لایه ۳ ({tf_used} {kind})"
     elif not bullish and r_ref > price and r_high < stop_loss:
         tight_sl = min(stop_loss, r_high + 0.25 * max(r_high - r_low, price * 0.0015))
         if tight_sl - r_ref >= min_buffer and tight_sl > r_ref:
-            return r_low, r_high, r_ref, f"Layer-3 {tf_used} {kind}"
+            return r_low, r_high, r_ref, f"لایه ۳ ({tf_used} {kind})"
 
     ref = (entry_low + entry_high) / 2.0
     return entry_low, entry_high, ref, None
@@ -400,12 +410,13 @@ def _evaluate_direction(
 ) -> DirectionSetup:
     required = ("4h", "1h", "15m")
     if ctx is None:
-        return _empty_setup(direction, config, ["Perpetual market context unavailable"])
+        return _empty_setup(direction, config, ["اطلاعات بازار فیوچرز در دسترس نیست"])
     if any(tf not in tf_snapshots or tf not in tf_smc for tf in required):
-        return _empty_setup(direction, config, ["Required 4h, 1h and 15m analysis unavailable"])
+        return _empty_setup(direction, config, ["تحلیل تایم‌فریم‌های 4h، 1h و 15m کامل نیست"])
 
     bullish = direction == "LONG"
     expected = "BULLISH" if bullish else "BEARISH"
+    dir_fa = "لانگ (خرید)" if bullish else "شورت (فروش)"
     reasons = list(dict.fromkeys(market_block_reasons))
     rationale: List[str] = []
     score = 0.0
@@ -413,18 +424,18 @@ def _evaluate_direction(
     b4, b1, b15 = mtf_bias.get("4h"), mtf_bias.get("1h"), mtf_bias.get("15m")
     if b4 == expected and b1 == expected:
         score += 20
-        rationale.append(f"HTF aligned ({expected} on 4h & 1h)")
+        rationale.append(f"هم‌راستایی کامل تایم‌فریم‌های 4h و 1h با جهت {dir_fa}")
     elif b4 == expected or b1 == expected:
         score += 12
-        rationale.append(f"Partial HTF bias (4h={b4}, 1h={b1})")
+        rationale.append(f"هم‌سویی جزئی تایم‌فریم بالا (4h={_fa_bias(b4)}، 1h={_fa_bias(b1)})")
     else:
-        reasons.append("4h and 1h structure are not aligned with this direction")
+        reasons.append("ساختار 4h و 1h با این جهت هم‌راستا نیست")
 
     if b15 == expected:
         score += 12
-        rationale.append(f"15m structure confirms {expected}")
+        rationale.append(f"ساختار 15m جهت {_fa_bias(expected)} را تایید می‌کند")
     else:
-        reasons.append("15m structure does not confirm this direction")
+        reasons.append("ساختار 15m این جهت را تایید نمی‌کند")
 
     snap = tf_snapshots["15m"]
     smc = tf_smc["15m"]
@@ -460,49 +471,57 @@ def _evaluate_direction(
         or price <= 0
         or atr_value <= 0
     ):
-        return _empty_setup(direction, config, ["Invalid or incomplete indicator values"])
+        return _empty_setup(direction, config, ["مقادیر اندیکاتورها ناقص یا نامعتبر است"])
 
     sweep_matches = [
-        s for s in smc["sweeps"] if (("Sellside Sweep" in s) if bullish else ("Buyside Sweep" in s))
+        s
+        for s in smc["sweeps"]
+        if (("Sellside Sweep" in s) if bullish else ("Buyside Sweep" in s))
     ]
     if sweep_matches:
         score += 14
-        rationale.append(f"Liquidity hunt: {sweep_matches[-1]}")
+        rationale.append(sweep_matches[-1])
     else:
-        reasons.append("No directionally valid recent liquidity sweep")
+        reasons.append("شکار نقدینگی معتبر هم‌جهت در تایم‌فریم 15m دیده نشد")
 
     zones = []
     for ob in smc["obs"]:
         if ob.direction == expected:
             if bullish and ob.high < price and price - ob.high <= 3.0 * atr_value:
-                zones.append((price - ob.high, ob.low, ob.high, "ORDER BLOCK"))
+                zones.append((price - ob.high, ob.low, ob.high, "اردربلاک (OB)"))
             elif not bullish and ob.low > price and ob.low - price <= 3.0 * atr_value:
-                zones.append((ob.low - price, ob.low, ob.high, "ORDER BLOCK"))
+                zones.append((ob.low - price, ob.low, ob.high, "اردربلاک (OB)"))
 
     for fvg in smc["fvgs"]:
         if fvg.direction == expected:
             if bullish and fvg.high < price and price - fvg.high <= 3.0 * atr_value:
-                zones.append((price - fvg.high, fvg.low, fvg.high, "FVG"))
+                zones.append((price - fvg.high, fvg.low, fvg.high, "شکاف ارزش منصفانه (FVG)"))
             elif not bullish and fvg.low > price and fvg.low - price <= 3.0 * atr_value:
-                zones.append((fvg.low - price, fvg.low, fvg.high, "FVG"))
+                zones.append((fvg.low - price, fvg.low, fvg.high, "شکاف ارزش منصفانه (FVG)"))
 
     if not zones:
-        return _empty_setup(direction, config, reasons + ["No nearby unmitigated directional OB/FVG"], "NO_TRADE")
+        return _empty_setup(
+            direction,
+            config,
+            reasons + ["ناحیه اردربلاک یا FVG معتبر و نزدیک به قیمت وجود ندارد"],
+            "NO_TRADE",
+        )
 
     zones.sort(key=lambda x: x[0])
     _, entry_low, entry_high, zone_type = zones[0]
     if entry_low <= 0 or entry_high <= entry_low:
-        return _empty_setup(direction, config, ["Invalid entry zone"], "NO_TRADE")
+        return _empty_setup(direction, config, ["محدوده ورود نامعتبر است"], "NO_TRADE")
     score += 10
-    rationale.append(f"15m entry zone: {zone_type} [{entry_low:.8g}, {entry_high:.8g}]")
+    rationale.append(f"نزدیک‌ترین ناحیه 15m: {zone_type} [{entry_low:.8g} تا {entry_high:.8g}]")
 
     fibs = smc["fibs"]
     zone_ok = fibs["zone"] == ("DISCOUNT" if bullish else "PREMIUM")
+    zone_fa = "دیسکانت (پایین)" if fibs["zone"] == "DISCOUNT" else "پریمیوم (بالا)" if fibs["zone"] == "PREMIUM" else "تعادل (میانه)"
     if zone_ok:
         score += 8
-        rationale.append(f"Dealing range zone: {fibs['zone']}")
+        rationale.append(f"قیمت در محدوده مناسب {zone_fa} قرار دارد")
     else:
-        reasons.append("Price is not in preferred Premium/Discount zone")
+        reasons.append(f"قیمت در محدوده ایده‌آل نیست (وضعیت فعلی: {zone_fa})")
 
     ema_ok = (
         ema20 > ema50 > ema200 and price > ema20
@@ -511,16 +530,16 @@ def _evaluate_direction(
     )
     if ema_ok:
         score += 10
-        rationale.append("EMA20/50/200 trend stack aligned")
+        rationale.append("ترتیب میانگین‌های متحرک EMA20/50/200 هم‌جهت است")
     else:
-        rationale.append("EMA stack mixed (pullback/transition watch)")
+        rationale.append("میانگین‌های متحرک در حالت اصلاح یا گذار هستند")
 
     rsi_ok = 40 <= rsi_value <= 72 if bullish else 28 <= rsi_value <= 60
     if rsi_ok:
         score += 7
-        rationale.append(f"RSI(14) healthy at {rsi_value:.1f}")
+        rationale.append(f"مومنتوم RSI در بازه مناسب ({rsi_value:.1f})")
     else:
-        rationale.append(f"RSI(14) at {rsi_value:.1f}")
+        rationale.append(f"RSI در سطح {rsi_value:.1f} قرار دارد")
 
     macd_ok = (
         macd > macd_signal and macd_hist >= prev_hist
@@ -529,46 +548,46 @@ def _evaluate_direction(
     )
     if macd_ok:
         score += 7
-        rationale.append("MACD momentum aligned")
+        rationale.append("مومنتوم MACD این جهت را همراهی می‌کند")
     else:
-        rationale.append("MACD momentum awaiting confirmation")
+        rationale.append("MACD در انتظار تایید بیشتر است")
 
     if vol_ratio >= 0.85:
         score += 6
-        rationale.append(f"Volume {vol_ratio:.2f}x 20-bar average")
+        rationale.append(f"حجم معاملات {vol_ratio:.2f} برابر میانگین ۲۰ کندل")
     else:
-        rationale.append(f"Volume soft ({vol_ratio:.2f}x 20-bar avg)")
+        rationale.append(f"حجم معاملات پایین‌تر از میانگین ({vol_ratio:.2f}x)")
 
     entry_reference = (entry_low + entry_high) / 2.0
 
     if bullish:
         stop_loss = min(entry_low - 0.30 * atr_value, float(fibs["leg_low"]) - 0.20 * atr_value)
         if stop_loss <= 0 or stop_loss >= entry_reference:
-            return _empty_setup(direction, config, ["Invalid LONG structural stop"], "NO_TRADE")
+            return _empty_setup(direction, config, ["حد ضرر ساختاری لانگ نامعتبر است"], "NO_TRADE")
         entry_low, entry_high, entry_reference, ltf_tag = refine_entry_layer3(
             direction, entry_low, entry_high, stop_loss, price, ltf_smc or {}
         )
         if ltf_tag:
             score += 6
-            rationale.append(f"Layer-3 refinement: {ltf_tag}")
+            rationale.append(f"پالایش دقیق ورود با {ltf_tag}")
         risk_distance = entry_reference - stop_loss
         if risk_distance <= 0:
-            return _empty_setup(direction, config, ["Invalid risk distance"], "NO_TRADE")
+            return _empty_setup(direction, config, ["فاصله ریسک تا حد ضرر نامعتبر است"], "NO_TRADE")
         raw_targets = [float(fibs["bull_ext_1272"]), float(fibs["bull_ext_1618"])]
         raw_targets += [s.price for s in smc["swings"] if s.kind == "HIGH" and s.price > entry_reference]
     else:
         stop_loss = max(entry_high + 0.30 * atr_value, float(fibs["leg_high"]) + 0.20 * atr_value)
         if stop_loss <= entry_reference:
-            return _empty_setup(direction, config, ["Invalid SHORT structural stop"], "NO_TRADE")
+            return _empty_setup(direction, config, ["حد ضرر ساختاری شورت نامعتبر است"], "NO_TRADE")
         entry_low, entry_high, entry_reference, ltf_tag = refine_entry_layer3(
             direction, entry_low, entry_high, stop_loss, price, ltf_smc or {}
         )
         if ltf_tag:
             score += 6
-            rationale.append(f"Layer-3 refinement: {ltf_tag}")
+            rationale.append(f"پالایش دقیق ورود با {ltf_tag}")
         risk_distance = stop_loss - entry_reference
         if risk_distance <= 0:
-            return _empty_setup(direction, config, ["Invalid risk distance"], "NO_TRADE")
+            return _empty_setup(direction, config, ["فاصله ریسک تا حد ضرر نامعتبر است"], "NO_TRADE")
         raw_targets = [float(fibs["bear_ext_1272"]), float(fibs["bear_ext_1618"])]
         raw_targets += [s.price for s in smc["swings"] if s.kind == "LOW" and 0 < s.price < entry_reference]
 
@@ -581,41 +600,46 @@ def _evaluate_direction(
         min_rr2=config.min_rr_tp2,
     )
     if picked is None:
-        return _empty_setup(direction, config, reasons + ["Distinct TP1/TP2 structural targets unavailable"], "NO_TRADE")
+        return _empty_setup(
+            direction,
+            config,
+            reasons + ["تارگت‌های ساختاری مجزا برای TP1 و TP2 یافت نشد"],
+            "NO_TRADE",
+        )
 
     target_1, target_2, rr1, rr2 = picked
 
     score = round(min(100.0, max(0.0, score)), 1)
     if score < config.min_confluence_score:
-        reasons.append(f"Confluence {score} below threshold {config.min_confluence_score}")
+        reasons.append(f"امتیاز همگرایی {score} کمتر از حداقل {config.min_confluence_score} است")
     if not market_tradeable:
         reasons.extend(market_block_reasons)
 
     reasons = list(dict.fromkeys(reasons))
     if not reasons:
         status = "CONFIRMED"
-    elif market_tradeable and score >= max(50.0, config.min_confluence_score - 10.0):
+    elif market_tradeable and score >= max(63.0, config.min_confluence_score + 5.0):
         status = "CONDITIONAL"
     else:
         status = "NO_TRADE"
 
     if bullish:
         activation = [
-            f"Price pulls back into [{entry_low:.8g}, {entry_high:.8g}]",
-            "Bullish rejection/confirmation candle closes inside or above zone",
+            f"بازگشت قیمت به محدوده [{entry_low:.8g} تا {entry_high:.8g}]",
+            "بسته شدن کندل تایید صعودی در داخل یا بالای محدوده",
         ]
         invalidation = [
-            f"Candle closes below invalidation/stop {stop_loss:.8g}",
-            "15m structure flips bearish (CHoCH/BOS down)",
+            f"بسته شدن کندل زیر حد ضرر {stop_loss:.8g}",
+            "تغییر ساختار 15m به نزولی (CHoCH/BOS نزولی)",
         ]
     else:
         activation = [
-            f"Price pulls back into [{entry_low:.8g}, {entry_high:.8g}]",
-            "Bearish rejection/confirmation candle closes inside or below zone",
+            f"بازگشت قیمت به محدوده [{entry_low:.8g} تا {entry_high:.8g}]",
+            "بسته شدن کندل تایید نزولی در داخل یا پایین محدوده",
         ]
         invalidation = [
-            f"Candle closes above invalidation/stop {stop_loss:.8g}",
-            "15m structure flips bullish (CHoCH/BOS up)",
+            f"بسته شدن کندل بالای حد ضرر {stop_loss:.8g}",
+            "تغییر ساختار 15m به صعودی (CHoCH/BOS صعودی)",
         ]
 
     risk_usdt = round(config.account_equity_usdt * config.risk_per_trade_pct / 100.0, 4)
@@ -656,34 +680,34 @@ def analyze_symbol(
     required_tfs = ("15m", "1h", "4h")
 
     if ctx is None:
-        market_reasons.append("Perpetual market context unavailable")
+        market_reasons.append("اطلاعات بازار فیوچرز در دسترس نیست")
     elif not getattr(ctx, "is_real_perpetual", False):
-        market_reasons.append("Instrument is not verified as a real perpetual contract")
+        market_reasons.append("قرارداد دائمی معتبر تایید نشد")
     else:
         spread = getattr(ctx, "spread_pct", None)
         funding = getattr(ctx, "funding_rate", None)
         quote_volume = getattr(ctx, "quote_volume_24h", None)
 
         if spread is None or not _finite(spread):
-            market_reasons.append("Order-book spread unavailable")
+            market_reasons.append("اسپرد دفتر سفارش در دسترس نیست")
         elif float(spread) > config.max_spread_pct:
-            market_reasons.append(f"Spread too high: {float(spread):.5f}%")
+            market_reasons.append(f"اسپرد بیش از حد مجاز است: {float(spread):.5f}%")
 
         if funding is not None and _finite(funding) and abs(float(funding)) > config.max_abs_funding_rate:
-            market_reasons.append(f"Funding rate extreme: {float(funding):.6f}")
+            market_reasons.append(f"فاندینگ‌ریت افراطی است: {float(funding):.6f}")
 
         if quote_volume is None or not _finite(quote_volume):
-            market_reasons.append("24h quote volume unavailable")
+            market_reasons.append("حجم معاملات ۲۴ ساعته در دسترس نیست")
         elif float(quote_volume) < config.min_24h_quote_volume_usdt:
-            market_reasons.append("24h quote volume below configured minimum")
+            market_reasons.append("حجم معاملات ۲۴ ساعته کمتر از حداقل تعیین‌شده است")
 
         now_ms = __import__("time").time_ns() // 1_000_000
         price_ts = getattr(ctx, "price_fetched_at_ms", None) or getattr(ctx, "fetched_at_ms", None)
         book_ts = getattr(ctx, "orderbook_fetched_at_ms", None)
         if price_ts is None or now_ms - int(price_ts) > config.max_market_data_age_ms or now_ms < int(price_ts):
-            market_reasons.append("Market price data missing, stale or future-dated")
+            market_reasons.append("داده قیمت قدیمی، نامعتبر یا مربوط به آینده است")
         if book_ts is None or now_ms - int(book_ts) > config.max_orderbook_age_ms or now_ms < int(book_ts):
-            market_reasons.append("Order-book data missing, stale or future-dated")
+            market_reasons.append("داده دفتر سفارش قدیمی، نامعتبر یا مربوط به آینده است")
 
     for tf in required_tfs:
         candles = tf_candles.get(tf, [])
@@ -727,7 +751,7 @@ def analyze_symbol(
             }
         except (KeyError, TypeError, ValueError, IndexError, ArithmeticError) as exc:
             tf_bias[tf] = "UNAVAILABLE"
-            market_reasons.append(f"{tf} analysis failed: {type(exc).__name__}")
+            market_reasons.append(f"خطا در تحلیل {tf}: {type(exc).__name__}")
 
     for ltf in ("5m", "1m"):
         c_ltf = tf_candles.get(ltf) or []
@@ -743,7 +767,7 @@ def analyze_symbol(
 
     missing = [tf for tf in required_tfs if tf not in tf_snapshots]
     if missing:
-        market_reasons.append("Insufficient valid candle/indicator data: " + ", ".join(missing))
+        market_reasons.append("داده یا اندیکاتور ناکافی در تایم‌فریم‌های: " + ", ".join(missing))
 
     if ctx is None or missing:
         market_tradeable = False
@@ -767,6 +791,22 @@ def analyze_symbol(
         "SHORT", ctx, tf_snapshots, tf_smc, tf_bias,
         market_tradeable, market_reasons, config, ltf_smc=ltf_smc
     )
+
+    # Avoid conflicting dual setups on the same coin unless there is a clear gap
+    if (
+        long_setup.status in ("CONFIRMED", "CONDITIONAL")
+        and short_setup.status in ("CONFIRMED", "CONDITIONAL")
+    ):
+        if long_setup.confluence_score > short_setup.confluence_score + 4.0:
+            short_setup.status = "NO_TRADE"
+            short_setup.no_trade_reasons = list(
+                dict.fromkeys(short_setup.no_trade_reasons + ["اولویت با ستاپ لانگ هم‌امتیاز بالاتر است"])
+            )
+        elif short_setup.confluence_score > long_setup.confluence_score + 4.0:
+            long_setup.status = "NO_TRADE"
+            long_setup.no_trade_reasons = list(
+                dict.fromkeys(long_setup.no_trade_reasons + ["اولویت با ستاپ شورت هم‌امتیاز بالاتر است"])
+            )
 
     data_sufficient = ctx is not None and not missing
     data_valid = data_sufficient and not (data_issues or [])
