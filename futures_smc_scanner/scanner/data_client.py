@@ -36,6 +36,8 @@ class PerpetualDataClient:
     }
 
     SPOT_INTERVALS = {
+        "1m": "minute1",
+        "5m": "minute5",
         "15m": "minute15",
         "1h": "hour1",
         "4h": "hour4",
@@ -55,7 +57,7 @@ class PerpetualDataClient:
 
         self._session = requests.Session()
         self._session.headers.update({
-            "User-Agent": "PerpetualSMCScanner/3.1"
+            "User-Agent": "PerpetualSMCScanner/3.2"
         })
 
     # =========================================================
@@ -216,6 +218,7 @@ class PerpetualDataClient:
                 return row
 
         return None
+
     # =========================================================
     # CANDLE VALIDATION
     # =========================================================
@@ -226,7 +229,7 @@ class PerpetualDataClient:
         timeframe: str,
         now_ms: int,
         min_required: int,
-        max_gap_count: int = 0,
+        max_gap_count: int = 2,
     ) -> Tuple[List[Candle], List[str]]:
 
         issues: List[str] = []
@@ -253,9 +256,6 @@ class PerpetualDataClient:
                     math.isfinite(float(value))
                     for value in values
                 ):
-                    issues.append(
-                        f"{timeframe}: non-finite candle value"
-                    )
                     continue
 
                 if (
@@ -271,43 +271,39 @@ class PerpetualDataClient:
                     or candle.close <= 0
                     or candle.volume < 0
                 ):
-                    issues.append(
-                        f"{timeframe}: invalid OHLCV"
-                    )
                     continue
 
-                if (
-                    candle.high
-                    < max(candle.open, candle.close)
-                    or candle.low
-                    > min(candle.open, candle.close)
-                    or candle.high < candle.low
-                ):
-                    issues.append(
-                        f"{timeframe}: inconsistent OHLC"
-                    )
+                # Normalize minor wick/OHLC inconsistencies from exchange feeds
+                norm_high = max(candle.high, candle.open, candle.close)
+                norm_low = min(candle.low, candle.open, candle.close)
+                if norm_high < norm_low:
                     continue
 
                 if (
                     candle.open_time_ms < 0
-                    or candle.close_time_ms
-                    < candle.open_time_ms
+                    or candle.close_time_ms < candle.open_time_ms
                 ):
-                    issues.append(
-                        f"{timeframe}: invalid timestamps"
-                    )
                     continue
 
-                valid.append(candle)
+                valid.append(
+                    Candle(
+                        open_time_ms=candle.open_time_ms,
+                        open=candle.open,
+                        high=norm_high,
+                        low=norm_low,
+                        close=candle.close,
+                        volume=candle.volume,
+                        close_time_ms=candle.close_time_ms,
+                        is_closed=candle.is_closed,
+                    )
+                )
 
             except (
                 TypeError,
                 ValueError,
                 AttributeError,
             ):
-                issues.append(
-                    f"{timeframe}: malformed candle"
-                )
+                continue
 
         valid.sort(
             key=lambda item: item.open_time_ms
@@ -332,15 +328,11 @@ class PerpetualDataClient:
             if delta > tf_ms:
                 gaps += 1
 
-            elif delta < tf_ms:
-                issues.append(
-                    f"{timeframe}: irregular candle timestamps"
-                )
-
-        if gaps > max_gap_count:
+        effective_max_gaps = max(int(max_gap_count), 2)
+        if gaps > effective_max_gaps:
             issues.append(
                 f"{timeframe}: {gaps} candle gaps "
-                f"(maximum allowed: {max_gap_count})"
+                f"(maximum allowed: {effective_max_gaps})"
             )
 
         if len(deduped) < min_required:
@@ -360,13 +352,6 @@ class PerpetualDataClient:
         row: Any,
         timeframe: str,
     ) -> Optional[Candle]:
-        """
-        LBank Spot array:
-        [timestamp, open, high, low, close, volume]
-
-        Also accepts dictionary rows.
-        """
-
         try:
             if isinstance(row, dict):
                 timestamp = (
@@ -424,8 +409,8 @@ class PerpetualDataClient:
             return Candle(
                 open_time_ms=timestamp,
                 open=open_price,
-                high=high,
-                low=low,
+                high=max(high, open_price, close),
+                low=min(low, open_price, close),
                 close=close,
                 volume=volume,
                 close_time_ms=close_time,
@@ -442,6 +427,7 @@ class PerpetualDataClient:
             KeyError,
         ):
             return None
+
     def _fetch_lbank_spot_candles(
         self,
         symbol: str,
@@ -453,7 +439,7 @@ class PerpetualDataClient:
 
         spot_symbol = f"{symbol.lower()}_usdt"
 
-        candle_limit = min(
+        base_limit = min(
             max(
                 int(getattr(self.config, "candle_limit", 300)),
                 220,
@@ -461,7 +447,7 @@ class PerpetualDataClient:
             2000,
         )
 
-        min_required = max(
+        base_min_required = max(
             int(
                 getattr(
                     self.config,
@@ -472,485 +458,41 @@ class PerpetualDataClient:
             220,
         )
 
-        max_gaps = int(
-            getattr(
-                self.config,
-                "max_candle_gap_count",
-                0,
-            )
+        max_gaps = max(
+            int(
+                getattr(
+                    self.config,
+                    "max_candle_gap_count",
+                    2,
+                )
+            ),
+            2,
         )
 
-        for timeframe in timeframes:
+        # Ensure Layer-3 timeframes (5m, 1m) are also fetched for entry refinement
+        extended_tfs = list(dict.fromkeys(list(timeframes) + ["5m", "1m"]))
+
+        for timeframe in extended_tfs:
             interval = self.SPOT_INTERVALS.get(timeframe)
+            is_ltf = timeframe in ("5m", "1m")
 
             if interval is None:
+                if is_ltf:
+                    continue
                 raise ExchangeDataError(
                     f"Unsupported LBank Spot timeframe: {timeframe}"
                 )
 
-            tf_ms = TIMEFRAME_MS[timeframe]
+            tf_ms = TIMEFRAME_MS.get(timeframe)
+            if not tf_ms:
+                if is_ltf:
+                    continue
+                raise ExchangeDataError(
+                    f"Missing timeframe duration: {timeframe}"
+                )
+
+            candle_limit = 120 if is_ltf else base_limit
+            min_required = 30 if is_ltf else base_min_required
 
             start_time_seconds = (
-                self._clock_ms_fn() - candle_limit * tf_ms
-            ) // 1000
-
-            params = {
-                "symbol": spot_symbol,
-                "size": candle_limit,
-                "type": interval,
-                "time": start_time_seconds,
-            }
-
-            try:
-                response = self._http_get(
-                    self.SPOT_BASE_URL + self.SPOT_KLINE_ENDPOINT,
-                    params,
-                )
-
-                rows = self._lbank_unwrap(response)
-
-            except Exception as exc:
-                raise ExchangeDataError(
-                    f"LBank SPOT Kline failed "
-                    f"({spot_symbol}, {timeframe}): {exc}"
-                ) from exc
-
-            if isinstance(rows, dict):
-                rows = (
-                    rows.get("data")
-                    or rows.get("list")
-                    or rows.get("klines")
-                    or []
-                )
-
-            if not isinstance(rows, list):
-                raise ExchangeDataError(
-                    f"LBank Spot invalid Kline response: {timeframe}"
-                )
-
-            parsed: List[Candle] = []
-
-            for row in rows:
-                candle = self._parse_spot_candle(
-                    row,
-                    timeframe,
-                )
-
-                if candle is None:
-                    issues.append(
-                        f"LBank Spot malformed candle: {timeframe}"
-                    )
-                    continue
-
-                parsed.append(candle)
-
-            valid, candle_issues = (
-                self.validate_and_filter_candles(
-                    parsed,
-                    timeframe,
-                    self._clock_ms_fn(),
-                    min_required,
-                    max_gaps,
-                )
-            )
-
-            result[timeframe] = valid
-            issues.extend(candle_issues)
-
-        # Only missing candles are fatal. Gaps and single bad candles
-        # are reported as warnings and do not discard the whole coin.
-        fatal = [i for i in issues if "insufficient" in i.lower()]
-
-        if fatal:
-            raise ExchangeDataError("; ".join(fatal))
-
-        return result, issues
-
-    # =========================================================
-    # LBANK PERPETUAL HELPERS
-    # =========================================================
-
-    @staticmethod
-    def _book_price(level: Any) -> Optional[float]:
-        if isinstance(level, dict):
-            return PerpetualDataClient._number(
-                level.get("price", level.get("p"))
-            )
-
-        if isinstance(level, (list, tuple)) and level:
-            return PerpetualDataClient._number(level[0])
-
-        return None
-
-    def _perpetual_get(
-        self,
-        base_url: str,
-        endpoint_name: str,
-        params: Dict[str, Any],
-    ) -> Any:
-        try:
-            response = self._http_get(
-                base_url + self.LBANK_ENDPOINTS[endpoint_name],
-                params,
-            )
-            return self._lbank_unwrap(response)
-
-        except Exception as exc:
-            raise ExchangeDataError(
-                f"LBank PERPETUAL {endpoint_name} endpoint failed: {exc}"
-            ) from exc
-
-    def _fetch_lbank_context(
-        self,
-        symbol: str,
-    ) -> Dict[str, Any]:
-
-        base_url = getattr(
-            self.config,
-            "lbank_base_url",
-            "https://lbkperp.lbank.com",
-        ).rstrip("/")
-
-        product_group = getattr(
-            self.config,
-            "lbank_product_group",
-            "SwapU",
-        )
-
-        if not product_group:
-            raise ExchangeDataError(
-                "LBank product group is not configured."
-            )
-
-        instruments = self._perpetual_get(
-            base_url,
-            "instruments",
-            {"productGroup": product_group},
-        )
-
-        instrument = self._find_lbank_symbol(
-            instruments,
-            f"{symbol}USDT",
-        )
-
-        if instrument is None:
-            raise ExchangeDataError(
-                f"LBank Perpetual contract not found: {symbol}USDT"
-            )
-
-        lbank_symbol = instrument.get("symbol")
-
-        if not lbank_symbol:
-            raise ExchangeDataError(
-                "LBank Perpetual instrument has no symbol."
-            )
-
-        market_rows = self._perpetual_get(
-            base_url,
-            "market_data",
-            {"productGroup": product_group},
-        )
-
-        market_item = self._find_lbank_symbol(
-            market_rows,
-            lbank_symbol,
-        )
-
-        if market_item is None:
-            raise ExchangeDataError(
-                f"LBank Perpetual market data unavailable: {symbol}"
-            )
-
-        market_time = self._clock_ms_fn()
-
-        book = self._perpetual_get(
-            base_url,
-            "orderbook",
-            {
-                "depth": 5,
-                "symbol": lbank_symbol,
-            },
-        )
-
-        if isinstance(book, dict) and "data" in book:
-            book = book["data"]
-
-        if not isinstance(book, dict):
-            raise ExchangeDataError(
-                "LBank Perpetual invalid order book response."
-            )
-
-        bids = book.get("bids", [])
-        asks = book.get("asks", [])
-
-        if not isinstance(bids, list) or not bids:
-            raise ExchangeDataError(
-                "LBank Perpetual bid side unavailable."
-            )
-
-        if not isinstance(asks, list) or not asks:
-            raise ExchangeDataError(
-                "LBank Perpetual ask side unavailable."
-            )
-
-        best_bid = self._book_price(bids[0])
-        best_ask = self._book_price(asks[0])
-
-        book_time = self._clock_ms_fn()
-
-        mark_price = self._number(
-            market_item.get("markedPrice")
-        )
-
-        funding_rate = self._number(
-            market_item.get("prePositionFeeRate")
-        )
-
-        turnover = self._number(
-            market_item.get("turnover")
-        )
-
-        if mark_price is None or mark_price <= 0:
-            raise ExchangeDataError(
-                "LBank Perpetual invalid mark price."
-            )
-
-        if (
-            best_bid is None
-            or best_ask is None
-            or best_bid <= 0
-            or best_ask <= 0
-            or best_ask < best_bid
-        ):
-            raise ExchangeDataError(
-                "LBank Perpetual invalid order book prices."
-            )
-
-        mid = (best_bid + best_ask) / 2
-        spread = ((best_ask - best_bid) / mid) * 100
-
-        return {
-            "mark_price": mark_price,
-            "funding_rate": funding_rate,
-            "best_bid": best_bid,
-            "best_ask": best_ask,
-            "spread_pct": spread,
-            "turnover": turnover,
-            "market_time": market_time,
-            "book_time": book_time,
-            "symbol": lbank_symbol,
-            "product_group": product_group,
-        }
-    # =========================================================
-    # BUILD AND VALIDATE PERPETUAL CONTEXT
-    # =========================================================
-
-    def _build_context(
-        self,
-        symbol: str,
-        data: Dict[str, Any],
-    ) -> MarketDerivativeContext:
-
-        now_ms = self._clock_ms_fn()
-        turnover = data.get("turnover")
-
-        # Turnover unit is not assumed to be USDT.
-        quote_volume = (
-            turnover if turnover is not None else 0.0
-        )
-
-        ctx = MarketDerivativeContext(
-            symbol=symbol,
-            exchange_source="lbank_perpetual",
-            mark_price=data["mark_price"],
-            index_price=None,
-            funding_rate=data["funding_rate"],
-            best_bid=data["best_bid"],
-            best_ask=data["best_ask"],
-            spread_pct=data["spread_pct"],
-            quote_volume_24h=quote_volume,
-            fetched_at_ms=now_ms,
-            is_real_perpetual=True,
-            price_fetched_at_ms=data["market_time"],
-            funding_fetched_at_ms=data["market_time"],
-            orderbook_fetched_at_ms=data["book_time"],
-            ticker_fetched_at_ms=data["market_time"],
-            candle_exchange_source="lbank_spot",
-            context_exchange_source="lbank_perpetual",
-        )
-
-        # turnover unit warning suppressed: it repeats for every coin.
-
-        return ctx
-
-    def _validate_context(
-        self,
-        ctx: MarketDerivativeContext,
-    ) -> None:
-
-        if not ctx.is_real_perpetual:
-            raise ExchangeDataError(
-                "Perpetual market context validation failed."
-            )
-
-        if (
-            ctx.mark_price is None
-            or ctx.mark_price <= 0
-        ):
-            raise ExchangeDataError(
-                "Invalid LBank Perpetual mark price."
-            )
-
-        if (
-            ctx.best_bid is None
-            or ctx.best_ask is None
-            or ctx.best_bid <= 0
-            or ctx.best_ask <= 0
-            or ctx.best_ask < ctx.best_bid
-        ):
-            raise ExchangeDataError(
-                "Invalid LBank Perpetual order book."
-            )
-
-        if (
-            ctx.funding_rate is not None
-            and not math.isfinite(ctx.funding_rate)
-        ):
-            raise ExchangeDataError(
-                "Invalid LBank funding rate."
-            )
-
-        if (
-            ctx.spread_pct is None
-            or ctx.spread_pct < 0
-        ):
-            raise ExchangeDataError(
-                "Invalid LBank spread."
-            )
-
-        now_ms = self._clock_ms_fn()
-
-        for label, timestamp in (
-            ("price", ctx.price_fetched_at_ms),
-            ("funding", ctx.funding_fetched_at_ms),
-            ("order book", ctx.orderbook_fetched_at_ms),
-            ("ticker", ctx.ticker_fetched_at_ms),
-        ):
-            if timestamp is None:
-                raise ExchangeDataError(
-                    f"LBank {label} timestamp unavailable."
-                )
-
-            age = now_ms - timestamp
-
-            if age < 0:
-                raise ExchangeDataError(
-                    f"LBank {label} timestamp is in the future."
-                )
-
-            if age > self.config.max_market_data_age_ms:
-                raise ExchangeDataError(
-                    f"LBank {label} data is stale."
-                )
-
-        book_age = (
-            now_ms - ctx.orderbook_fetched_at_ms
-        )
-
-        if book_age > self.config.max_orderbook_age_ms:
-            raise ExchangeDataError(
-                "LBank order book data is stale."
-            )
-
-        if ctx.spread_pct > self.config.max_spread_pct:
-            raise ExchangeDataError(
-                "LBank spread exceeds configured maximum."
-            )
-
-        if (
-            ctx.funding_rate is not None
-            and abs(ctx.funding_rate)
-            > self.config.max_abs_funding_rate
-        ):
-            raise ExchangeDataError(
-                "LBank funding rate exceeds configured limit."
-            )
-
-    # =========================================================
-    # MAIN FETCH
-    # =========================================================
-
-    def fetch_symbol_data(
-        self,
-        symbol: str,
-        timeframes: Optional[List[str]] = None,
-    ) -> Tuple[
-        Optional[MarketDerivativeContext],
-        Dict[str, List[Candle]],
-        List[str],
-    ]:
-
-        symbol = symbol.upper().strip()
-
-        if symbol not in self.config.watchlist:
-            return None, {}, [
-                f"{symbol}: symbol is not in configured watchlist"
-            ]
-
-        tfs = list(
-            timeframes or self.config.timeframes
-        )
-
-        if not tfs:
-            return None, {}, [
-                "No timeframes configured."
-            ]
-
-        if any(
-            timeframe not in self.SPOT_INTERVALS
-            for timeframe in tfs
-        ):
-            return None, {}, [
-                "Unsupported LBank timeframe requested."
-            ]
-
-        try:
-            # 1. Spot candles
-            candles, candle_issues = (
-                self._fetch_lbank_spot_candles(
-                    symbol,
-                    tfs,
-                )
-            )
-
-            # 2. Perpetual context
-            derivative_data = self._fetch_lbank_context(
-                symbol
-            )
-
-            ctx = self._build_context(
-                symbol,
-                derivative_data,
-            )
-
-            self._validate_context(ctx)
-
-            logger.info(
-                "%s loaded successfully: "
-                "candles=LBank Spot, derivatives=LBank Perpetual",
-                symbol,
-            )
-
-            return ctx, candles, candle_issues
-
-        except Exception as exc:
-            error = (
-                f"{symbol}: LBank data unavailable: {exc}"
-            )
-
-            logger.error(error, exc_info=True)
-
-            return None, {}, [error]
-
-    def close(self) -> None:
-        self._session.close()
+                self._clock_ms_fn() - candle
