@@ -64,8 +64,8 @@ def detect_swings(
     lows = df["low"].to_numpy(dtype=float)
 
     for i in range(left, len(df) - right):
-        high_window = highs[i-left:i+right+1]
-        low_window = lows[i-left:i+right+1]
+        high_window = highs[i - left : i + right + 1]
+        low_window = lows[i - left : i + right + 1]
         if highs[i] == high_window.max() and (high_window == highs[i]).sum() == 1:
             result.append(SwingPoint(i, float(highs[i]), "HIGH"))
         if lows[i] == low_window.min() and (low_window == lows[i]).sum() == 1:
@@ -171,12 +171,12 @@ def detect_order_blocks_and_fvgs(
 
         if next_low - prev_high >= min_gap:
             low, high = prev_high, next_low
-            later_lows = df["low"].iloc[i + 2:]
+            later_lows = df["low"].iloc[i + 2 :]
             if len(later_lows) == 0 or float(later_lows.min()) > low:
                 fvgs.append(FairValueGap("BULLISH", low, high, i))
         elif prev_low - next_high >= min_gap:
             low, high = next_high, prev_low
-            later_highs = df["high"].iloc[i + 2:]
+            later_highs = df["high"].iloc[i + 2 :]
             if len(later_highs) == 0 or float(later_highs.max()) < high:
                 fvgs.append(FairValueGap("BEARISH", low, high, i))
 
@@ -189,11 +189,11 @@ def detect_order_blocks_and_fvgs(
 
         if c < o and nc > no:
             low, high, direction = float(df["low"].iloc[i]), float(df["high"].iloc[i]), "BULLISH"
-            subsequent = df.iloc[i + 2:]
+            subsequent = df.iloc[i + 2 :]
             mitigated = len(subsequent) > 0 and float(subsequent["low"].min()) <= low
         elif c > o and nc < no:
             low, high, direction = float(df["low"].iloc[i]), float(df["high"].iloc[i]), "BEARISH"
-            subsequent = df.iloc[i + 2:]
+            subsequent = df.iloc[i + 2 :]
             mitigated = len(subsequent) > 0 and float(subsequent["high"].max()) >= high
         else:
             continue
@@ -249,7 +249,7 @@ def compute_premium_discount_and_fibs(
         "leg_low": leg_low,
         "leg_direction": leg_direction,
     }
-    for name, ratio in (("050", .5), ("0618", .618), ("0705", .705), ("0786", .786)):
+    for name, ratio in (("050", 0.5), ("0618", 0.618), ("0705", 0.705), ("0786", 0.786)):
         result[f"bull_fib_{name}"] = leg_high - ratio * diff
         result[f"bear_fib_{name}"] = leg_low + ratio * diff
 
@@ -269,12 +269,12 @@ def refine_entry_layer3(
     ltf_smc: Dict[str, Dict[str, Any]],
 ) -> Tuple[float, float, float, Optional[str]]:
     """Layer-3 (5m/1m) refinement: narrows entry zone to a fine LTF OB/FVG
-    and tightens SL when a valid micro-zone exists inside the MTF zone."""
+    and keeps a practical stop buffer so noise does not clip valid entries."""
     bullish = direction == "LONG"
     target_dir = "BULLISH" if bullish else "BEARISH"
     best_zone: Optional[Tuple[float, float, str, str]] = None
 
-    for tf_name in ("1m", "5m"):
+    for tf_name in ("5m", "1m"):
         layer = ltf_smc.get(tf_name)
         if not layer:
             continue
@@ -301,17 +301,61 @@ def refine_entry_layer3(
 
     r_low, r_high, tf_used, kind = best_zone
     r_ref = (r_low + r_high) / 2.0
+    min_buffer = price * 0.0025  # at least 0.25% buffer from entry reference
+
     if bullish and r_ref < price and r_low > stop_loss:
-        tight_sl = max(stop_loss, r_low - 0.15 * max(r_high - r_low, price * 0.001))
-        if tight_sl < r_ref:
+        tight_sl = max(stop_loss, r_low - 0.25 * max(r_high - r_low, price * 0.0015))
+        if r_ref - tight_sl >= min_buffer and tight_sl < r_ref:
             return r_low, r_high, r_ref, f"Layer-3 {tf_used} {kind}"
     elif not bullish and r_ref > price and r_high < stop_loss:
-        tight_sl = min(stop_loss, r_high + 0.15 * max(r_high - r_low, price * 0.001))
-        if tight_sl > r_ref:
+        tight_sl = min(stop_loss, r_high + 0.25 * max(r_high - r_low, price * 0.0015))
+        if tight_sl - r_ref >= min_buffer and tight_sl > r_ref:
             return r_low, r_high, r_ref, f"Layer-3 {tf_used} {kind}"
 
     ref = (entry_low + entry_high) / 2.0
     return entry_low, entry_high, ref, None
+
+
+def _pick_distinct_targets(
+    bullish: bool,
+    entry_reference: float,
+    risk_distance: float,
+    raw_targets: List[float],
+    min_rr1: float,
+    min_rr2: float,
+) -> Optional[Tuple[float, float, float, float]]:
+    """Selects TP1 and TP2 with a clear gap between them so TP2 is distinct."""
+    valid = sorted(
+        set(
+            t
+            for t in raw_targets
+            if _finite(t)
+            and (t > entry_reference if bullish else 0.0 < t < entry_reference)
+        ),
+        reverse=not bullish,
+    )
+
+    tp1_candidates = [
+        t for t in valid if abs(t - entry_reference) >= min_rr1 * risk_distance
+    ]
+    if not tp1_candidates:
+        return None
+
+    tp1 = tp1_candidates[0]
+    min_step = max(0.35 * risk_distance, entry_reference * 0.002)
+    tp2_candidates = [
+        t
+        for t in valid
+        if abs(t - tp1) >= min_step
+        and abs(t - entry_reference) >= max(min_rr2 * risk_distance, abs(tp1 - entry_reference) * 1.2)
+    ]
+    if not tp2_candidates:
+        return None
+
+    tp2 = tp2_candidates[0]
+    rr1 = abs(tp1 - entry_reference) / risk_distance
+    rr2 = abs(tp2 - entry_reference) / risk_distance
+    return tp1, tp2, rr1, rr2
 
 
 def _empty_setup(
@@ -366,18 +410,19 @@ def _evaluate_direction(
     rationale: List[str] = []
     score = 0.0
 
-    if mtf_bias.get("4h") == expected and mtf_bias.get("1h") == expected:
+    b4, b1, b15 = mtf_bias.get("4h"), mtf_bias.get("1h"), mtf_bias.get("15m")
+    if b4 == expected and b1 == expected:
         score += 20
-        rationale.append("4h and 1h structure aligned")
-    elif mtf_bias.get("4h") == expected or mtf_bias.get("1h") == expected:
+        rationale.append(f"HTF aligned ({expected} on 4h & 1h)")
+    elif b4 == expected or b1 == expected:
         score += 12
-        rationale.append("Higher-timeframe bias partially aligned")
+        rationale.append(f"Partial HTF bias (4h={b4}, 1h={b1})")
     else:
         reasons.append("4h and 1h structure are not aligned with this direction")
 
-    if mtf_bias.get("15m") == expected:
+    if b15 == expected:
         score += 12
-        rationale.append("15m structure aligned")
+        rationale.append(f"15m structure confirms {expected}")
     else:
         reasons.append("15m structure does not confirm this direction")
 
@@ -395,26 +440,47 @@ def _evaluate_direction(
     prev_hist = float(snap["prev_macd_hist"])
     vol_ratio = float(snap["vol_ratio"])
 
-    if not all(_finite(x) for x in (price, atr_value, rsi_value, ema20, ema50, ema200, macd, macd_signal, macd_hist, prev_hist, vol_ratio)) or price <= 0 or atr_value <= 0:
+    if (
+        not all(
+            _finite(x)
+            for x in (
+                price,
+                atr_value,
+                rsi_value,
+                ema20,
+                ema50,
+                ema200,
+                macd,
+                macd_signal,
+                macd_hist,
+                prev_hist,
+                vol_ratio,
+            )
+        )
+        or price <= 0
+        or atr_value <= 0
+    ):
         return _empty_setup(direction, config, ["Invalid or incomplete indicator values"])
 
-    sweep_ok = any(("Sellside Sweep" in s) if bullish else ("Buyside Sweep" in s) for s in smc["sweeps"])
-    if sweep_ok:
+    sweep_matches = [
+        s for s in smc["sweeps"] if (("Sellside Sweep" in s) if bullish else ("Buyside Sweep" in s))
+    ]
+    if sweep_matches:
         score += 14
-        rationale.append("Recent liquidity sweep detected")
+        rationale.append(f"Liquidity hunt: {sweep_matches[-1]}")
     else:
         reasons.append("No directionally valid recent liquidity sweep")
 
     zones = []
     for ob in smc["obs"]:
-        if ob.direction == ("BULLISH" if bullish else "BEARISH"):
+        if ob.direction == expected:
             if bullish and ob.high < price and price - ob.high <= 3.0 * atr_value:
                 zones.append((price - ob.high, ob.low, ob.high, "ORDER BLOCK"))
             elif not bullish and ob.low > price and ob.low - price <= 3.0 * atr_value:
                 zones.append((ob.low - price, ob.low, ob.high, "ORDER BLOCK"))
 
     for fvg in smc["fvgs"]:
-        if fvg.direction == ("BULLISH" if bullish else "BEARISH"):
+        if fvg.direction == expected:
             if bullish and fvg.high < price and price - fvg.high <= 3.0 * atr_value:
                 zones.append((price - fvg.high, fvg.low, fvg.high, "FVG"))
             elif not bullish and fvg.low > price and fvg.low - price <= 3.0 * atr_value:
@@ -428,53 +494,55 @@ def _evaluate_direction(
     if entry_low <= 0 or entry_high <= entry_low:
         return _empty_setup(direction, config, ["Invalid entry zone"], "NO_TRADE")
     score += 10
-    rationale.append(f"Nearest candidate zone: {zone_type}")
+    rationale.append(f"15m entry zone: {zone_type} [{entry_low:.8g}, {entry_high:.8g}]")
 
     fibs = smc["fibs"]
     zone_ok = fibs["zone"] == ("DISCOUNT" if bullish else "PREMIUM")
     if zone_ok:
         score += 8
-        rationale.append("Price in preferred Premium/Discount half")
+        rationale.append(f"Dealing range zone: {fibs['zone']}")
     else:
         reasons.append("Price is not in preferred Premium/Discount zone")
 
     ema_ok = (
         ema20 > ema50 > ema200 and price > ema20
-        if bullish else ema20 < ema50 < ema200 and price < ema20
+        if bullish
+        else ema20 < ema50 < ema200 and price < ema20
     )
     if ema_ok:
         score += 10
-        rationale.append("EMA20/50/200 alignment confirmed")
+        rationale.append("EMA20/50/200 trend stack aligned")
     else:
-        rationale.append("EMA alignment mixed (monitoring pullback)")
+        rationale.append("EMA stack mixed (pullback/transition watch)")
 
     rsi_ok = 40 <= rsi_value <= 72 if bullish else 28 <= rsi_value <= 60
     if rsi_ok:
         score += 7
-        rationale.append(f"RSI momentum acceptable ({rsi_value:.1f})")
+        rationale.append(f"RSI(14) healthy at {rsi_value:.1f}")
     else:
-        rationale.append(f"RSI near extreme ({rsi_value:.1f})")
+        rationale.append(f"RSI(14) at {rsi_value:.1f}")
 
     macd_ok = (
         macd > macd_signal and macd_hist >= prev_hist
-        if bullish else macd < macd_signal and macd_hist <= prev_hist
+        if bullish
+        else macd < macd_signal and macd_hist <= prev_hist
     )
     if macd_ok:
         score += 7
-        rationale.append("MACD momentum confirms direction")
+        rationale.append("MACD momentum aligned")
     else:
-        rationale.append("MACD awaiting follow-through")
+        rationale.append("MACD momentum awaiting confirmation")
 
     if vol_ratio >= 0.85:
         score += 6
-        rationale.append(f"Volume {vol_ratio:.2f}x 20-candle average")
+        rationale.append(f"Volume {vol_ratio:.2f}x 20-bar average")
     else:
-        rationale.append(f"Volume lighter than average ({vol_ratio:.2f}x)")
+        rationale.append(f"Volume soft ({vol_ratio:.2f}x 20-bar avg)")
 
     entry_reference = (entry_low + entry_high) / 2.0
 
     if bullish:
-        stop_loss = min(entry_low - .25 * atr_value, float(fibs["leg_low"]) - .2 * atr_value)
+        stop_loss = min(entry_low - 0.30 * atr_value, float(fibs["leg_low"]) - 0.20 * atr_value)
         if stop_loss <= 0 or stop_loss >= entry_reference:
             return _empty_setup(direction, config, ["Invalid LONG structural stop"], "NO_TRADE")
         entry_low, entry_high, entry_reference, ltf_tag = refine_entry_layer3(
@@ -482,13 +550,14 @@ def _evaluate_direction(
         )
         if ltf_tag:
             score += 6
-            rationale.append(f"Refined with {ltf_tag}")
+            rationale.append(f"Layer-3 refinement: {ltf_tag}")
         risk_distance = entry_reference - stop_loss
+        if risk_distance <= 0:
+            return _empty_setup(direction, config, ["Invalid risk distance"], "NO_TRADE")
         raw_targets = [float(fibs["bull_ext_1272"]), float(fibs["bull_ext_1618"])]
         raw_targets += [s.price for s in smc["swings"] if s.kind == "HIGH" and s.price > entry_reference]
-        targets = sorted(set(t for t in raw_targets if _finite(t) and t > entry_reference))
     else:
-        stop_loss = max(entry_high + .25 * atr_value, float(fibs["leg_high"]) + .2 * atr_value)
+        stop_loss = max(entry_high + 0.30 * atr_value, float(fibs["leg_high"]) + 0.20 * atr_value)
         if stop_loss <= entry_reference:
             return _empty_setup(direction, config, ["Invalid SHORT structural stop"], "NO_TRADE")
         entry_low, entry_high, entry_reference, ltf_tag = refine_entry_layer3(
@@ -496,29 +565,25 @@ def _evaluate_direction(
         )
         if ltf_tag:
             score += 6
-            rationale.append(f"Refined with {ltf_tag}")
+            rationale.append(f"Layer-3 refinement: {ltf_tag}")
         risk_distance = stop_loss - entry_reference
+        if risk_distance <= 0:
+            return _empty_setup(direction, config, ["Invalid risk distance"], "NO_TRADE")
         raw_targets = [float(fibs["bear_ext_1272"]), float(fibs["bear_ext_1618"])]
         raw_targets += [s.price for s in smc["swings"] if s.kind == "LOW" and 0 < s.price < entry_reference]
-        targets = sorted(set(t for t in raw_targets if _finite(t) and 0 < t < entry_reference), reverse=True)
 
-    if risk_distance <= 0:
-        return _empty_setup(direction, config, ["Invalid risk distance"], "NO_TRADE")
+    picked = _pick_distinct_targets(
+        bullish=bullish,
+        entry_reference=entry_reference,
+        risk_distance=risk_distance,
+        raw_targets=raw_targets,
+        min_rr1=config.min_rr_tp1,
+        min_rr2=config.min_rr_tp2,
+    )
+    if picked is None:
+        return _empty_setup(direction, config, reasons + ["Distinct TP1/TP2 structural targets unavailable"], "NO_TRADE")
 
-    min_tp1 = config.min_rr_tp1 * risk_distance
-    if bullish:
-        targets = [t for t in targets if t - entry_reference >= min_tp1]
-    else:
-        targets = [t for t in targets if entry_reference - t >= min_tp1]
-
-    if len(targets) < 2:
-        return _empty_setup(direction, config, reasons + ["Two valid structural targets are unavailable"], "NO_TRADE")
-
-    target_1, target_2 = targets[0], targets[1]
-    rr1 = abs(target_1 - entry_reference) / risk_distance
-    rr2 = abs(target_2 - entry_reference) / risk_distance
-    if rr1 < config.min_rr_tp1:
-        reasons.append("Risk/reward below configured minimum")
+    target_1, target_2, rr1, rr2 = picked
 
     score = round(min(100.0, max(0.0, score)), 1)
     if score < config.min_confluence_score:
@@ -529,28 +594,28 @@ def _evaluate_direction(
     reasons = list(dict.fromkeys(reasons))
     if not reasons:
         status = "CONFIRMED"
-    elif market_tradeable and score >= max(45.0, config.min_confluence_score - 15.0):
+    elif market_tradeable and score >= max(50.0, config.min_confluence_score - 10.0):
         status = "CONDITIONAL"
     else:
         status = "NO_TRADE"
 
     if bullish:
         activation = [
-            f"Price retraces into [{entry_low:.8g}, {entry_high:.8g}]",
-            "A bullish confirmation candle forms in the refined zone",
+            f"Price pulls back into [{entry_low:.8g}, {entry_high:.8g}]",
+            "Bullish rejection/confirmation candle closes inside or above zone",
         ]
         invalidation = [
-            f"Price breaks below stop level {stop_loss:.8g}",
-            "A bearish 15m CHoCH invalidates the setup",
+            f"Candle closes below invalidation/stop {stop_loss:.8g}",
+            "15m structure flips bearish (CHoCH/BOS down)",
         ]
     else:
         activation = [
-            f"Price retraces into [{entry_low:.8g}, {entry_high:.8g}]",
-            "A bearish confirmation candle forms in the refined zone",
+            f"Price pulls back into [{entry_low:.8g}, {entry_high:.8g}]",
+            "Bearish rejection/confirmation candle closes inside or below zone",
         ]
         invalidation = [
-            f"Price breaks above stop level {stop_loss:.8g}",
-            "A bullish 15m CHoCH invalidates the setup",
+            f"Candle closes above invalidation/stop {stop_loss:.8g}",
+            "15m structure flips bullish (CHoCH/BOS up)",
         ]
 
     risk_usdt = round(config.account_equity_usdt * config.risk_per_trade_pct / 100.0, 4)
@@ -648,7 +713,6 @@ def analyze_symbol(
             sweeps = detect_liquidity_sweeps(df, swings)
             atr_value = _snapshot_value(snapshot, "atr14", "atr", default=None)
             obs, fvgs = detect_order_blocks_and_fvgs(df, atr_value)
-
             fibs = compute_premium_discount_and_fibs(df, swings)
 
             tf_bias[tf] = bias
@@ -665,7 +729,6 @@ def analyze_symbol(
             tf_bias[tf] = "UNAVAILABLE"
             market_reasons.append(f"{tf} analysis failed: {type(exc).__name__}")
 
-    # Optional Layer-3 (5m / 1m) zone extraction if supplied by data_client
     for ltf in ("5m", "1m"):
         c_ltf = tf_candles.get(ltf) or []
         if len(c_ltf) >= 20:
