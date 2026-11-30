@@ -1,4 +1,3 @@
-
 from dataclasses import dataclass
 import os
 from typing import Tuple
@@ -14,6 +13,8 @@ WATCHLIST_20: Tuple[str, ...] = (
 SUPPORTED_TIMEFRAMES: Tuple[str, ...] = ("15m", "1h", "4h")
 
 TIMEFRAME_MS = {
+    "1m": 60 * 1000,
+    "5m": 5 * 60 * 1000,
     "15m": 15 * 60 * 1000,
     "1h": 60 * 60 * 1000,
     "4h": 4 * 60 * 60 * 1000,
@@ -108,11 +109,11 @@ class ScannerConfig:
 
     min_rr_tp1: float = 1.5
     min_rr_tp2: float = 2.5
-    min_confluence_score: float = 65.0
+    min_confluence_score: float = 55.0
 
     max_market_data_age_ms: int = 15000
     max_orderbook_age_ms: int = 5000
-    max_candle_gap_count: int = 0
+    max_candle_gap_count: int = 2
     setup_validity_minutes: int = 60
 
     telegram_bot_token: str = ""
@@ -136,10 +137,7 @@ class ScannerConfig:
         if not parsed_tfs:
             parsed_tfs = SUPPORTED_TIMEFRAMES
 
-        # Enforce the exact approved watchlist.
         watchlist = WATCHLIST_20
-
-        # Never enable order execution through environment variables.
         live_trading_enabled = False
 
         equity = _env_float(
@@ -212,6 +210,13 @@ class ScannerConfig:
             10.0,
         )
 
+        max_gaps = _env_int(
+            "MAX_CANDLE_GAP_COUNT",
+            2,
+            0,
+            100,
+        )
+
         return cls(
             watchlist=watchlist,
             timeframes=parsed_tfs,
@@ -281,12 +286,7 @@ class ScannerConfig:
                 60000,
             ),
 
-            max_candle_gap_count=_env_int(
-                "MAX_CANDLE_GAP_COUNT",
-                0,
-                0,
-                100,
-            ),
+            max_candle_gap_count=max_gaps,
 
             setup_validity_minutes=_env_int(
                 "SETUP_VALIDITY_MINUTES",
