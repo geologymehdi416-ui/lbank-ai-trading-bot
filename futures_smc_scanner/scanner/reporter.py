@@ -115,7 +115,7 @@ def _format_direction_block(
         lines.append(
             "    - تحلیل: "
             + "؛ ".join(
-                str(item) for item in setup.rationale[:4]
+                str(item) for item in setup.rationale
             )
         )
 
@@ -190,8 +190,8 @@ def build_scan_report(
     return ScanReport(
         generated_at_utc=dt_utc,
         generated_at_ms=now_ms,
-        primary_exchange="Binance USDⓈ-M Futures",
-        fallback_exchange="Bybit USDT Linear Perpetual",
+        primary_exchange="LBank Spot + LBank Perpetual",
+        fallback_exchange="LBank Perpetual",
         live_trading_enabled=False,
         risk_per_trade_pct=config.risk_per_trade_pct,
         account_equity_usdt=config.account_equity_usdt,
@@ -228,7 +228,7 @@ def format_text_report(report: ScanReport) -> str:
 
     lines: List[str] = [
         "============================================================",
-        "گزارش اسکنر فیوچرز ارز دیجیتال (Perpetual SMC & Multi-TF)",
+        "گزارش اسکنر فیوچرز ارز دیجیتال (Perpetual SMC & 3-Layer)",
         f"زمان تولید (UTC): {report.generated_at_utc}",
         (
             f"منبع اصلی: {report.primary_exchange}"
@@ -381,12 +381,6 @@ def _split_telegram_message(
     text: str,
     limit: int = TELEGRAM_MESSAGE_LIMIT,
 ) -> List[str]:
-    """
-    Split Telegram HTML without cutting tags or entities.
-
-    HTML tags are tracked and reopened in the next chunk.
-    """
-
     if len(text) <= limit:
         return [text]
 
@@ -465,7 +459,6 @@ def _split_telegram_message(
             candidate = current + token + closing_tags()
 
         if len(candidate) > limit:
-            # A single token is too large. Do not send malformed HTML.
             logger.warning(
                 "Telegram message token exceeds configured limit."
             )
@@ -480,6 +473,11 @@ def _split_telegram_message(
             chunks.append(final_chunk)
 
     return chunks
+
+
+def _rank_value(status: str, score: float) -> Tuple[int, float]:
+    prio = 2 if str(status) in ("CONFIRMED", "SIGNAL") else 1
+    return (prio, float(score or 0.0))
 
 
 def send_telegram_report(
@@ -507,7 +505,7 @@ def send_telegram_report(
     )
 
     lines = [
-        "📊 <b>گزارش اسکنر فیوچرز (Perpetual SMC)</b>",
+        "📊 <b>گزارش اسکنر فیوچرز (Perpetual SMC + لایه ۳)</b>",
         (
             f"🕒 زمان: "
             f"<code>{_safe(report.generated_at_utc)}</code>"
@@ -529,95 +527,107 @@ def send_telegram_report(
             f"🟡 LONG مشروط: {conditional_long}"
             f" | SHORT مشروط: {conditional_short}"
         ),
-        "<i>امتیاز همگرایی احتمال برد نیست.</i>",
+        "<i>امتیاز همگرایی احتمال برد نیست؛ تحلیل صرفاً جهت بررسی است.</i>",
     ]
 
-    has_signal = False
+    ranked_items: List[Tuple[Tuple[int, float], CoinScanResult, DirectionSetup]] = []
 
     for coin in report.coins:
-        candle_source, context_source = _coin_sources(coin)
-
-        for setup in (
-            coin.long_setup,
-            coin.short_setup,
-        ):
-            status = str(setup.status)
-
-            if status not in (
-                "CONFIRMED",
-                "CONDITIONAL",
-                "SIGNAL",
-            ):
-                continue
-
-            has_signal = True
-
-            lines.extend([
-                "",
-                (
-                    f"<b>{_safe(coin.symbol)}USDT "
-                    f"({ _safe(setup.direction) })"
-                    f" — {_safe(_status_label(status))}</b>"
-                ),
-                (
-                    f"کندل: {_safe(candle_source)}"
-                    f" | مشتقه: {_safe(context_source)}"
-                ),
-                (
-                    f"ورود: <code>"
-                    f"{_safe(_format_number(setup.entry_low))}"
-                    f" - "
-                    f"{_safe(_format_number(setup.entry_high))}"
-                    f"</code>"
-                    f" | SL: <code>"
-                    f"{_safe(_format_number(setup.stop_loss))}"
-                    f"</code>"
-                ),
-                (
-                    f"TP1: <code>"
-                    f"{_safe(_format_number(setup.target_1))}"
-                    f"</code>"
-                    f" | TP2: <code>"
-                    f"{_safe(_format_number(setup.target_2))}"
-                    f"</code>"
-                    f" | RR: "
-                    f"{_safe(_format_number(setup.rr_tp1, 2))}"
-                    f"/"
-                    f"{_safe(_format_number(setup.rr_tp2, 2))}"
-                    f" | امتیاز: "
-                    f"{_safe(setup.confluence_score)}"
-                ),
-            ])
-
-            if setup.activation_conditions:
-                lines.append(
-                    "فعال‌سازی: "
-                    + _safe(
-                        "؛ ".join(
-                            setup.activation_conditions[:2]
-                        )
+        for setup in (coin.long_setup, coin.short_setup):
+            if str(setup.status) in ("CONFIRMED", "CONDITIONAL", "SIGNAL"):
+                ranked_items.append(
+                    (
+                        _rank_value(str(setup.status), setup.confluence_score),
+                        coin,
+                        setup,
                     )
                 )
 
-            if setup.no_trade_reasons:
-                lines.append(
-                    "دلایل محدودیت: "
-                    + _safe(
-                        "؛ ".join(
-                            setup.no_trade_reasons[:2]
-                        )
-                    )
-                )
+    ranked_items.sort(key=lambda item: item[0], reverse=True)
 
+    for _, coin, setup in ranked_items:
+        status = str(setup.status)
+        tf_summary = " / ".join(
+            f"{tf}:{bias}"
+            for tf, bias in coin.timeframe_bias.items()
+            if bias != "UNAVAILABLE"
+        )
+        funding_txt = (
+            f"{coin.funding_rate:.5f}"
+            if coin.funding_rate is not None
+            else "N/A"
+        )
+        spread_txt = (
+            f"{coin.spread_pct:.3f}%"
+            if coin.spread_pct is not None
+            else "N/A"
+        )
+
+        lines.extend([
+            "",
+            (
+                f"<b>{_safe(coin.symbol)}USDT "
+                f"({_safe(setup.direction)})"
+                f" — {_safe(_status_label(status))}</b>"
+                f" | امتیاز: <b>{_safe(setup.confluence_score)}</b>"
+            ),
+            (
+                f"ساختار: <code>{_safe(tf_summary or coin.mtf_alignment)}</code>"
+                f" | Funding: {_safe(funding_txt)}"
+                f" | Spread: {_safe(spread_txt)}"
+            ),
+            (
+                f"ورود: <code>"
+                f"{_safe(_format_number(setup.entry_low))}"
+                f" - "
+                f"{_safe(_format_number(setup.entry_high))}"
+                f"</code>"
+                f" | SL: <code>"
+                f"{_safe(_format_number(setup.stop_loss))}"
+                f"</code>"
+            ),
+            (
+                f"TP1: <code>"
+                f"{_safe(_format_number(setup.target_1))}"
+                f"</code> ({_safe(_format_number(setup.rr_tp1, 2))}R)"
+                f" | TP2: <code>"
+                f"{_safe(_format_number(setup.target_2))}"
+                f"</code> ({_safe(_format_number(setup.rr_tp2, 2))}R)"
+            ),
+        ])
+
+        if setup.rationale:
+            lines.append(
+                "تحلیل: "
+                + _safe("؛ ".join(setup.rationale[:4]))
+            )
+
+        if setup.activation_conditions:
+            lines.append(
+                "فعال‌سازی: "
+                + _safe("؛ ".join(setup.activation_conditions[:2]))
+            )
+
+        if setup.invalidation_conditions:
+            lines.append(
+                "ابطال: "
+                + _safe("؛ ".join(setup.invalidation_conditions[:2]))
+            )
+
+        if setup.no_trade_reasons:
+            lines.append(
+                "محدودیت‌ها: "
+                + _safe("؛ ".join(setup.no_trade_reasons[:3]))
+            )
+
+    for coin in report.coins:
         if coin.data_issues:
             lines.append(
                 f"⚠️ {_safe(coin.symbol)}: "
-                + _safe(
-                    "؛ ".join(coin.data_issues[:3])
-                )
+                + _safe("؛ ".join(coin.data_issues[:2]))
             )
 
-    if not has_signal:
+    if not ranked_items:
         lines.extend([
             "",
             "⚪️ در این اسکن ستاپ تأییدشده یا مشروطی وجود ندارد.",
@@ -670,7 +680,6 @@ def send_telegram_report(
         except Exception as exc:
             all_sent = False
 
-            # Never log the URL because it contains the bot token.
             logger.error(
                 "Failed to send Telegram report: %s",
                 exc,
