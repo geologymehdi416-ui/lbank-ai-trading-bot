@@ -44,21 +44,21 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
-RISK_PCT = _env_float("RISK_PCT", 1.0)
+RISK_PCT = _env_float("RISK_PCT", 0.5)
 TARGET_LEVERAGE = _env_float("TARGET_LEVERAGE", _env_float("DEFAULT_LEVERAGE", 5.0))
 MAX_LEVERAGE = _env_float("MAX_LEVERAGE", 10.0)
 REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.25)
 
-MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 2.5)
-MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 2.8)
-MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.20)
+MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 1.8)
+MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 2.5)
+MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.35)
 MIN_CANDLES = 80
 
 FEE_PCT = _env_float("FEE_PCT", 0.06)
-MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.0)
-MAX_TP_RR = _env_float("MAX_TP_RR", 12.0)
-MSS_MAX_DELAY = 12
-MSS_MIN_BODY = 0.55
+MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.4)
+MAX_TP_RR = _env_float("MAX_TP_RR", 10.0)
+MSS_MAX_DELAY = 10
+MSS_MIN_BODY = 0.65
 ACTIVE_SWING_BARS = int(_env_float("ACTIVE_SWING_BARS", 60))
 MAX_SETUPS_IN_REPORT = int(_env_float("MAX_SETUPS_IN_REPORT", 8))
 
@@ -104,7 +104,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/4.3", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-ict/4.4", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -281,7 +281,7 @@ def structure_trend(
 def build_tf(cs: Candles, name: str) -> Dict[str, Any]:
     c, h, l = cs.c, cs.h, cs.l
     at = atr(h, l, c)
-    n_swing = 2 if name in ("4h", "15m", "5m", "1m") else 3
+    n_swing = 3 if name in ("4h", "1h") else 2
     highs, lows = find_swings(h, l, n_swing)
     st = structure_dir(highs, lows)
     trend = structure_trend(c, highs, lows)
@@ -312,26 +312,26 @@ def ict_liquidity_pools(d: Dict[str, Any], price: float) -> Dict[str, Any]:
     return {"bsl": bsl, "ssl": ssl, "eqh": eqh, "eql": eql, "tf": d["name"]}
 
 
-def detect_sweep(d: Dict[str, Any], side: str, lookback: int = 32) -> Optional[Dict[str, Any]]:
+def detect_sweep(d: Dict[str, Any], side: str, lookback: int = 24) -> Optional[Dict[str, Any]]:
     cs: Candles = d["cs"]
     n = len(cs)
     a = d["atr"]
     long = side == "LONG"
-    pts = [p for p in (d["lows"] if long else d["highs"]) if p[0] >= n - 140]
+    pts = [p for p in (d["lows"] if long else d["highs"]) if p[0] >= n - 120]
     for j in range(n - 1, max(n - 1 - lookback, 2), -1):
         for si, lvl in reversed(pts):
             if si >= j - 1:
                 continue
             if long:
                 ok = (
-                    cs.l[j] < lvl - 0.01 * a
+                    cs.l[j] < lvl - 0.03 * a
                     and cs.c[j] >= lvl * 0.9995
                     and all(x >= lvl * 0.999 for x in cs.c[si + 1:j])
                 )
                 ext = min(cs.l[j:]) if ok else 0.0
             else:
                 ok = (
-                    cs.h[j] > lvl + 0.01 * a
+                    cs.h[j] > lvl + 0.03 * a
                     and cs.c[j] <= lvl * 1.0005
                     and all(x <= lvl * 1.001 for x in cs.c[si + 1:j])
                 )
@@ -354,7 +354,7 @@ def detect_displacement_mss(
 ) -> Optional[Dict[str, Any]]:
     cs: Candles = d["cs"]
     a = d["atr"]
-    start_idx = sweep["idx"] if sweep else max(2, len(cs) - 20)
+    start_idx = sweep["idx"] if sweep else max(2, len(cs) - 16)
     end = min(len(cs), start_idx + MSS_MAX_DELAY + 1)
     if side == "LONG":
         prior = [p for p in d["highs"] if p[0] < start_idx]
@@ -377,36 +377,36 @@ def detect_displacement_mss(
     return None
 
 
-def find_fvgs(cs: Candles, atr_v: float, side: str, lookback: int = 55) -> List[Dict[str, float]]:
+def find_fvgs(cs: Candles, atr_v: float, side: str, lookback: int = 50) -> List[Dict[str, float]]:
     n = len(cs)
     out: List[Dict[str, float]] = []
     for i in range(max(2, n - lookback), n):
         if side == "LONG":
             lo, hi = cs.h[i - 2], cs.l[i]
-            if hi > lo and (hi - lo) >= 0.08 * atr_v:
+            if hi > lo and (hi - lo) >= 0.10 * atr_v:
                 later = min(cs.l[i + 1:]) if i + 1 < n else float("inf")
                 if later >= lo * 0.998:
                     out.append({"bottom": lo, "top": hi})
         else:
             hi, lo = cs.l[i - 2], cs.h[i]
-            if hi > lo and (hi - lo) >= 0.08 * atr_v:
+            if hi > lo and (hi - lo) >= 0.10 * atr_v:
                 later = max(cs.h[i + 1:]) if i + 1 < n else float("-inf")
                 if later <= hi * 1.002:
                     out.append({"bottom": lo, "top": hi})
     return out
 
 
-def find_obs(cs: Candles, atr_v: float, side: str, lookback: int = 65) -> List[Dict[str, float]]:
+def find_obs(cs: Candles, atr_v: float, side: str, lookback: int = 60) -> List[Dict[str, float]]:
     n = len(cs)
     out: List[Dict[str, float]] = []
     for i in range(max(1, n - lookback), n - 2):
         if side == "LONG" and cs.c[i] < cs.o[i]:
             move = max(cs.h[i + 1:min(n, i + 5)]) - cs.h[i]
-            if move >= 0.55 * atr_v:
+            if move >= 0.65 * atr_v:
                 out.append({"bottom": cs.l[i], "top": max(cs.o[i], cs.c[i])})
         elif side == "SHORT" and cs.c[i] > cs.o[i]:
             move = cs.l[i] - min(cs.l[i + 1:min(n, i + 5)])
-            if move >= 0.55 * atr_v:
+            if move >= 0.65 * atr_v:
                 out.append({"bottom": min(cs.o[i], cs.c[i]), "top": cs.h[i]})
     return out
 
@@ -438,8 +438,8 @@ def pick_ict_zone(
             return False
         dist_pct = dist(z) / price * 100.0 if price > 0 else 999.0
         if long:
-            return z["bottom"] < price * 1.004 and dist_pct <= MAX_ENTRY_DIST_PCT
-        return z["top"] > price * 0.996 and dist_pct <= MAX_ENTRY_DIST_PCT
+            return z["bottom"] < price * 1.001 and dist_pct <= MAX_ENTRY_DIST_PCT
+        return z["top"] > price * 0.999 and dist_pct <= MAX_ENTRY_DIST_PCT
 
     cands: List[Tuple[int, float, Dict[str, Any]]] = []
     fvgs = [z for z in allz if z["kind"] == "FVG"]
@@ -480,14 +480,15 @@ def ltf_refine_entry(
     base_sl: float,
     price: float,
 ) -> Tuple[float, float, Optional[str]]:
+    # Prefer 5m stability first, then 1m only when aligned with 5m
     ltf_layers: List[Dict[str, Any]] = [D["5m"]]
-    if D.get("1m"):
-        ltf_layers.insert(0, D["1m"])
+    if D.get("1m") and D["5m"]["trend"] == ("UP" if side == "LONG" else "DOWN"):
+        ltf_layers.append(D["1m"])
 
     for layer in ltf_layers:
-        micro_sw = detect_sweep(layer, side, lookback=18)
+        micro_sw = detect_sweep(layer, side, lookback=16)
         zones = _zones_for(layer, side)
-        band = max(abs(base_entry - base_sl) * 1.3, 0.01 * price)
+        band = max(abs(base_entry - base_sl) * 1.1, 0.008 * price)
 
         if zones:
             near_zones = [
@@ -499,18 +500,18 @@ def ltf_refine_entry(
                 near_zones.sort(key=lambda z: abs(((z["bottom"] + z["top"]) / 2.0) - base_entry))
                 best = near_zones[0]
                 refined_entry = (
-                    best["top"] - 0.20 * (best["top"] - best["bottom"])
+                    best["top"] - 0.25 * (best["top"] - best["bottom"])
                     if side == "LONG"
-                    else best["bottom"] + 0.20 * (best["top"] - best["bottom"])
+                    else best["bottom"] + 0.25 * (best["top"] - best["bottom"])
                 )
-                buf = 0.25 * layer["atr"]
+                buf = 0.35 * layer["atr"]
                 micro_lvl = ltf_micro_liquidity(layer, side, refined_entry)
                 if side == "LONG":
                     anchor_low = min(best["bottom"], micro_sw["extreme"]) if micro_sw else best["bottom"]
                     if micro_lvl is not None and abs(micro_lvl - anchor_low) <= 1.2 * layer["atr"]:
                         anchor_low = min(anchor_low, micro_lvl)
                     cand_sl = anchor_low - buf
-                    if cand_sl < refined_entry and cand_sl > base_sl and price > cand_sl:
+                    if cand_sl < refined_entry * (1.0 - MIN_STOP_PCT / 100.0) and cand_sl > base_sl and price > cand_sl:
                         sw_note = " + Sweep لایه۳" if micro_sw else ""
                         return refined_entry, cand_sl, "لایه ۳ (%s %s%s)" % (layer["name"], best["kind"], sw_note)
                 else:
@@ -518,20 +519,9 @@ def ltf_refine_entry(
                     if micro_lvl is not None and abs(micro_lvl - anchor_high) <= 1.2 * layer["atr"]:
                         anchor_high = max(anchor_high, micro_lvl)
                     cand_sl = anchor_high + buf
-                    if cand_sl > refined_entry and cand_sl < base_sl and price < cand_sl:
+                    if cand_sl > refined_entry * (1.0 + MIN_STOP_PCT / 100.0) and cand_sl < base_sl and price < cand_sl:
                         sw_note = " + Sweep لایه۳" if micro_sw else ""
                         return refined_entry, cand_sl, "لایه ۳ (%s %s%s)" % (layer["name"], best["kind"], sw_note)
-
-        if micro_sw and abs(micro_sw["level"] - base_entry) <= band:
-            buf = 0.25 * layer["atr"]
-            if side == "LONG":
-                cand_sl = micro_sw["extreme"] - buf
-                if cand_sl < base_entry and cand_sl > base_sl and price > cand_sl:
-                    return base_entry, cand_sl, "لایه ۳ (%s Micro-Sweep)" % layer["name"]
-            else:
-                cand_sl = micro_sw["extreme"] + buf
-                if cand_sl > base_entry and cand_sl < base_sl and price < cand_sl:
-                    return base_entry, cand_sl, "لایه ۳ (%s Micro-Sweep)" % layer["name"]
 
     return base_entry, base_sl, None
 
@@ -613,9 +603,9 @@ def _build_targets(
             for _, p in D[tf_name]["highs"]:
                 if p > entry:
                     cands.append((lbl, p))
-        cands.append(("هدف گام ۱", entry * (1.0 + max(0.6, 1.3 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۲", entry * (1.0 + max(1.1, 2.2 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۳", entry * (1.0 + max(1.8, 3.5 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۱", entry * (1.0 + max(0.7, 1.5 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۲", entry * (1.0 + max(1.2, 2.4 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۳", entry * (1.0 + max(1.9, 3.6 * risk_pct) / 100.0)))
     else:
         if leg["dir"] == "DOWN":
             cands.append(("کف موج (1.0)", B))
@@ -625,9 +615,9 @@ def _build_targets(
             for _, p in D[tf_name]["lows"]:
                 if p < entry:
                     cands.append((lbl, p))
-        cands.append(("هدف گام ۱", entry * (1.0 - max(0.6, 1.3 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۲", entry * (1.0 - max(1.1, 2.2 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۳", entry * (1.0 - max(1.8, 3.5 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۱", entry * (1.0 - max(0.7, 1.5 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۲", entry * (1.0 - max(1.2, 2.4 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۳", entry * (1.0 - max(1.9, 3.6 * risk_pct) / 100.0)))
 
     cands.sort(key=lambda x: abs(x[1] - entry))
     min_step_pct = max(0.25, 0.45 * risk_pct)
@@ -649,17 +639,28 @@ def _build_targets(
     return selected
 
 
-def _candidate_side(D: Dict[str, Dict[str, Any]], leg: Dict[str, Any]) -> Optional[str]:
+def _candidate_side(
+    D: Dict[str, Dict[str, Any]],
+    pd_: Optional[Dict[str, Any]],
+) -> Optional[str]:
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
     bull = (
-        (2.0 if d4["trend"] == "UP" else -1.5 if d4["trend"] == "DOWN" else 0.0)
-        + (1.5 if d1["trend"] == "UP" else -1.5 if d1["trend"] == "DOWN" else 0.0)
-        + (1.5 if d15["trend"] == "UP" else -1.5 if d15["trend"] == "DOWN" else 0.0)
-        + (1.5 if leg["dir"] == "UP" else -1.5)
+        (2.5 if d4["trend"] == "UP" else -2.5 if d4["trend"] == "DOWN" else 0.0)
+        + (2.0 if d1["trend"] == "UP" else -2.0 if d1["trend"] == "DOWN" else 0.0)
+        + (2.0 if d15["trend"] == "UP" else -2.0 if d15["trend"] == "DOWN" else 0.0)
     )
-    if abs(bull) < 0.5:
-        return "LONG" if leg["dir"] == "UP" else "SHORT"
-    return "LONG" if bull > 0 else "SHORT"
+    if pd_:
+        if pd_["pos"] < 45:
+            bull += 1.0
+        elif pd_["pos"] > 55:
+            bull -= 1.0
+
+    # Require meaningful directional alignment instead of flipping randomly in chop
+    if bull >= 2.0:
+        return "LONG"
+    if bull <= -2.0:
+        return "SHORT"
+    return None
 
 
 def _build_analysis_note(
@@ -693,7 +694,7 @@ def _build_analysis_note(
     elif mss_obj:
         trig_txt = "لایه ۱–۲: شکست ساختار (MSS) در %s با هدف اصلاح به %s" % (mss_obj["tf"], model_tag)
     else:
-        trig_txt = "لایه ۱–۲: حرکت در موج فعال با ورود روی %s" % model_tag
+        trig_txt = "لایه ۱–۲: حرکت هم‌جهت ساختار با ورود روی %s" % model_tag
 
     ltf_txt = (
         " لایه ۳: ورود و حد ضرر با %s پالایش شده‌اند." % ltf_tag
@@ -713,22 +714,31 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
     if not leg:
         return None
 
-    side = _candidate_side(D, leg)
+    pd_ = premium_discount(D, price)
+    side = _candidate_side(D, pd_)
     if not side:
         return None
 
-    sweep_obj = detect_sweep(d15, side, 32) or detect_sweep(D["5m"], side, 36)
+    # Avoid buying high in extreme premium or shorting low in extreme discount without sweep+mss
+    sweep_obj = detect_sweep(d15, side, 24) or detect_sweep(D["5m"], side, 24)
     mss_obj = detect_displacement_mss(d15, side, sweep_obj) or detect_displacement_mss(
         D["5m"], side, sweep_obj
     )
+    if not sweep_obj and not mss_obj:
+        return None
+
+    if pd_:
+        if side == "LONG" and pd_["pos"] > 78 and not sweep_obj:
+            return None
+        if side == "SHORT" and pd_["pos"] < 22 and not sweep_obj:
+            return None
 
     A, B, diff = leg["A"], leg["B"], leg["diff"]
     zone = pick_ict_zone([d15, D["5m"]], side, price, atr15)
-    pd_ = premium_discount(D, price)
 
     if side == "SHORT":
         ote_entry = min(price * (1.0 + MAX_ENTRY_DIST_PCT * 0.4 / 100.0), max(price, B + 0.50 * diff))
-        ote_sl = max(ote_entry * (1.0 + MIN_STOP_PCT / 100.0), B + 0.786 * diff + 0.25 * atr15)
+        ote_sl = max(ote_entry * (1.0 + MIN_STOP_PCT / 100.0), B + 0.786 * diff + 0.30 * atr15)
         if zone:
             prox_edge = zone["bottom"] + 0.25 * (zone["top"] - zone["bottom"])
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
@@ -738,19 +748,19 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
                 if abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
                 else ote_entry
             )
-            sl = max(ote_sl, zone["top"] + 0.25 * atr15)
+            sl = max(ote_sl, zone["top"] + 0.30 * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
             entry = ote_entry
             sl = ote_sl
             model_tag = "فیبوناچی / OTE"
         if sweep_obj and sweep_obj["extreme"] > entry:
-            sl = max(sl, sweep_obj["extreme"] + 0.2 * atr15)
+            sl = max(sl, sweep_obj["extreme"] + 0.25 * atr15)
         if price >= sl:
             return None
     else:
         ote_entry = max(price * (1.0 - MAX_ENTRY_DIST_PCT * 0.4 / 100.0), min(price, B - 0.50 * diff))
-        ote_sl = min(ote_entry * (1.0 - MIN_STOP_PCT / 100.0), B - 0.786 * diff - 0.25 * atr15)
+        ote_sl = min(ote_entry * (1.0 - MIN_STOP_PCT / 100.0), B - 0.786 * diff - 0.30 * atr15)
         if zone:
             prox_edge = zone["top"] - 0.25 * (zone["top"] - zone["bottom"])
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
@@ -760,34 +770,28 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
                 if abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
                 else ote_entry
             )
-            sl = min(ote_sl, zone["bottom"] - 0.25 * atr15)
+            sl = min(ote_sl, zone["bottom"] - 0.30 * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
             entry = ote_entry
             sl = ote_sl
             model_tag = "فیبوناچی / OTE"
         if sweep_obj and sweep_obj["extreme"] < entry:
-            sl = min(sl, sweep_obj["extreme"] - 0.2 * atr15)
+            sl = min(sl, sweep_obj["extreme"] - 0.25 * atr15)
         if price <= sl:
             return None
 
-    # Layer-3 refinement on 5m/1m
     entry, sl, ltf_tag = ltf_refine_entry(D, side, entry, sl, price)
     if ltf_tag:
         model_tag = "%s | %s" % (model_tag, ltf_tag)
 
     dist_pct = (entry - price) / price * 100.0
     if abs(dist_pct) > MAX_ENTRY_DIST_PCT:
-        entry = price * (1.0 + (MAX_ENTRY_DIST_PCT * 0.75 * (1.0 if dist_pct >= 0 else -1.0)) / 100.0)
-        dist_pct = (entry - price) / price * 100.0
+        return None
 
     risk_pct = abs(sl - entry) / entry * 100.0
-    if risk_pct < MIN_STOP_PCT:
-        sl = entry * (1.0 - MIN_STOP_PCT / 100.0) if side == "LONG" else entry * (1.0 + MIN_STOP_PCT / 100.0)
-        risk_pct = MIN_STOP_PCT
-    elif risk_pct > MAX_STOP_PCT:
-        sl = entry * (1.0 - MAX_STOP_PCT / 100.0) if side == "LONG" else entry * (1.0 + MAX_STOP_PCT / 100.0)
-        risk_pct = MAX_STOP_PCT
+    if risk_pct < MIN_STOP_PCT or risk_pct > MAX_STOP_PCT:
+        return None
 
     targets = _build_targets(D, side, entry, sl, leg)
     if not targets:
@@ -807,7 +811,7 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
 
     analysis_fa = _build_analysis_note(D, side, model_tag, sweep_obj, mss_obj, pd_, ltf_tag, tp1_lbl, sl)
     quality_score = (
-        (3 if confluence else 2 if sweep_obj else 1 if mss_obj else 0) * 100
+        (4 if confluence else 2 if sweep_obj else 1) * 100
         + (20 if ltf_tag else 0)
         + int(round(rr1 * 10))
     )
@@ -926,7 +930,7 @@ def coin_view_fa(r: Dict[str, Any]) -> str:
     strength = "قوی" if abs(score) >= 3 else "ضعیف" if abs(score) >= 1 else "خنثی"
     side = "LONG" if bias == "لانگ" else "SHORT" if bias == "شورت" else None
     sw_obj = (
-        (detect_sweep(D["15m"], side, 32) or detect_sweep(D["5m"], side, 36))
+        (detect_sweep(D["15m"], side, 24) or detect_sweep(D["5m"], side, 24))
         if side
         else None
     )
