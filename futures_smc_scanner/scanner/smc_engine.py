@@ -6,6 +6,7 @@ position size. It expects closed candles supplied by the data client.
 from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple, Any
 import math
+import time
 
 import pandas as pd
 
@@ -62,6 +63,10 @@ def _fa_bias(bias: Optional[str]) -> str:
     return mapping.get(str(bias or "UNAVAILABLE"), str(bias))
 
 
+def _fmt_px(val: float) -> str:
+    return f"{val:.8g}"
+
+
 def detect_swings(
     df: pd.DataFrame, left: int = 3, right: int = 3
 ) -> List[SwingPoint]:
@@ -112,6 +117,7 @@ def detect_structure_bos_choch(
     if bull_break:
         events.append("تغییر ساختار صعودی (CHoCH)" if bear_structure else "شکست ساختار صعودی (BOS)")
     if bear_break:
+        # FIX: label was "صعودی" for a bearish BOS
         events.append("تغییر ساختار نزولی (CHoCH)" if bull_structure else "شکست ساختار نزولی (BOS)")
 
     if bull_break and not bear_break:
@@ -128,11 +134,12 @@ def detect_structure_bos_choch(
 def detect_liquidity_sweeps(
     df: pd.DataFrame,
     swings: List[SwingPoint],
-    lookback_recent: int = 10,
+    lookback_recent: int = 12,
     left: int = 3,
     right: int = 3,
 ) -> List[str]:
-    """A sweep must pierce a previously confirmed pivot and close back inside."""
+    """A sweep must pierce a previously confirmed pivot, close back inside,
+    and the pivot must not have been taken out before this candle."""
     sweeps: List[str] = []
     if df is None or len(df) < 3:
         return sweeps
@@ -144,14 +151,21 @@ def detect_liquidity_sweeps(
         close = float(df["close"].iloc[i])
         prior = [s for s in swings if s.index + right < i]
 
-        for swing in [s for s in prior if s.kind == "HIGH"][-4:]:
+        # FIX: skip pivots already broken between confirmation and this candle
+        for swing in reversed([s for s in prior if s.kind == "HIGH"][-4:]):
             if high > swing.price and close < swing.price:
-                sweeps.append(f"شکار نقدینگی خرید (Buyside Sweep) روی {swing.price:.8g}")
+                later = df["high"].iloc[swing.index + right + 1 : i]
+                if len(later) and float(later.max()) > swing.price:
+                    continue
+                sweeps.append(f"شکار نقدینگی خرید (Buyside Sweep) روی {_fmt_px(swing.price)}")
                 break
 
-        for swing in [s for s in prior if s.kind == "LOW"][-4:]:
+        for swing in reversed([s for s in prior if s.kind == "LOW"][-4:]):
             if low < swing.price and close > swing.price:
-                sweeps.append(f"شکار نقدینگی فروش (Sellside Sweep) روی {swing.price:.8g}")
+                later = df["low"].iloc[swing.index + right + 1 : i]
+                if len(later) and float(later.min()) < swing.price:
+                    continue
+                sweeps.append(f"شکار نقدینگی فروش (Sellside Sweep) روی {_fmt_px(swing.price)}")
                 break
 
     return sweeps
@@ -197,14 +211,16 @@ def detect_order_blocks_and_fvgs(
         if abs(nc - no) < displacement_threshold:
             continue
 
+        # FIX: an OB is invalidated only by a CLOSE through it, so a wick tap
+        # (partial mitigation) no longer discards a valid block.
         if c < o and nc > no:
             low, high, direction = float(df["low"].iloc[i]), float(df["high"].iloc[i]), "BULLISH"
             subsequent = df.iloc[i + 2 :]
-            mitigated = len(subsequent) > 0 and float(subsequent["low"].min()) <= low
+            mitigated = len(subsequent) > 0 and float(subsequent["close"].min()) < low
         elif c > o and nc < no:
             low, high, direction = float(df["low"].iloc[i]), float(df["high"].iloc[i]), "BEARISH"
             subsequent = df.iloc[i + 2 :]
-            mitigated = len(subsequent) > 0 and float(subsequent["high"].max()) >= high
+            mitigated = len(subsequent) > 0 and float(subsequent["close"].max()) > high
         else:
             continue
 
@@ -232,19 +248,21 @@ def compute_premium_discount_and_fibs(
     price = float(df["close"].iloc[-1])
     zone = "DISCOUNT" if price < equilibrium else "PREMIUM" if price > equilibrium else "EQUILIBRIUM"
 
-    confirmed = [s for s in swings if s.index + 2 < len(df)]
-    highs = [s for s in confirmed if s.kind == "HIGH"]
-    lows = [s for s in confirmed if s.kind == "LOW"]
-    if not highs or not lows:
-        raise ValueError("Insufficient confirmed Fibonacci swings")
+    confirmed = sorted(
+        [s for s in swings if s.index + 2 < len(df)], key=lambda s: s.index
+    )
 
-    high_point, low_point = highs[-1], lows[-1]
-    if low_point.index < high_point.index:
-        leg_low, leg_high, leg_direction = low_point.price, high_point.price, "BULLISH"
-    elif high_point.index < low_point.index:
-        leg_low, leg_high, leg_direction = low_point.price, high_point.price, "BEARISH"
+    # FIX: instead of blindly using the last high and last low (which can be an
+    # internal swing), build consecutive opposite-kind legs and take the
+    # largest of the last three as the dealing leg.
+    legs = [(a, b) for a, b in zip(confirmed, confirmed[1:]) if a.kind != b.kind]
+    if not legs:
+        raise ValueError("Insufficient confirmed Fibonacci swings")
+    a, b = max(legs[-3:], key=lambda p: abs(p[0].price - p[1].price))
+    if a.kind == "LOW":
+        leg_low, leg_high, leg_direction = a.price, b.price, "BULLISH"
     else:
-        raise ValueError("Invalid Fibonacci swing sequence")
+        leg_high, leg_low, leg_direction = a.price, b.price, "BEARISH"
 
     diff = leg_high - leg_low
     if diff <= 0:
@@ -260,14 +278,120 @@ def compute_premium_discount_and_fibs(
         "leg_direction": leg_direction,
     }
     for name, ratio in (("050", 0.5), ("0618", 0.618), ("0705", 0.705), ("0786", 0.786)):
-        result[f"bull_fib_{name}"] = leg_high - ratio * diff
-        result[f"bear_fib_{name}"] = leg_low + ratio * diff
+        if leg_direction == "BULLISH":
+            result[f"bull_fib_{name}"] = leg_high - ratio * diff
+            result[f"bear_fib_{name}"] = leg_low + ratio * diff
+        else:
+            result[f"bull_fib_{name}"] = leg_low + ratio * diff
+            result[f"bear_fib_{name}"] = leg_high - ratio * diff
 
     result["bull_ext_1272"] = leg_low + 1.272 * diff
     result["bull_ext_1618"] = leg_low + 1.618 * diff
     result["bear_ext_1272"] = leg_high - 1.272 * diff
     result["bear_ext_1618"] = leg_high - 1.618 * diff
     return result
+
+
+def assess_volatility(df: pd.DataFrame, period: int = 14, baseline: int = 100) -> Dict[str, Any]:
+    """Smart volatility filter (price-action friendly, not an indicator signal).
+
+    - DEAD: ATR far below its own recent median AND the last candle is not an
+      expansion candle -> low-quality chop, blocked.
+    - EXTREME: ATR far above its median -> unstable, blocked.
+    - A valid breakout (last range >= 1.2 ATR) is never blocked as dead.
+    """
+    out: Dict[str, Any] = {"state": "OK", "ratio": None, "atr_pct": None, "breakout": False}
+    if df is None or len(df) < period + 5:
+        return out
+    high, low, close = df["high"].astype(float), df["low"].astype(float), df["close"].astype(float)
+    prev_close = close.shift(1)
+    tr = pd.concat(
+        [high - low, (high - prev_close).abs(), (low - prev_close).abs()], axis=1
+    ).max(axis=1)
+    atr = tr.ewm(alpha=1.0 / period, adjust=False).mean()
+    atr_now = float(atr.iloc[-1])
+    base = float(atr.iloc[-baseline:].median())
+    if not _finite(atr_now) or not _finite(base) or base <= 0 or atr_now <= 0:
+        return out
+    ratio = atr_now / base
+    breakout = float(tr.iloc[-1]) >= 1.2 * atr_now
+    out.update(
+        ratio=round(ratio, 2),
+        atr_pct=round(atr_now / float(close.iloc[-1]) * 100.0, 3),
+        breakout=breakout,
+    )
+    if ratio < 0.6 and not breakout:
+        out["state"] = "DEAD"
+    elif ratio > 3.0:
+        out["state"] = "EXTREME"
+    return out
+
+
+def _ov_high_ok(hi: float, price: float, max_dist: float) -> bool:
+    return hi < price and (price - hi) <= max_dist
+
+
+def _ov_low_ok(lo: float, price: float, max_dist: float) -> bool:
+    return lo > price and (lo - price) <= max_dist
+
+
+def _select_best_15m_zone(
+    bullish: bool,
+    price: float,
+    atr_value: float,
+    smc: dict,
+    fibs: Dict[str, Any],
+) -> Optional[Tuple[float, float, float, str, bool]]:
+    """Returns (entry_low, entry_high, entry_reference, zone_type, in_ideal_pd_zone)."""
+    expected = "BULLISH" if bullish else "BEARISH"
+    max_dist = 2.2 * atr_value
+    ideal_zone = "DISCOUNT" if bullish else "PREMIUM"
+    in_pd = fibs.get("zone") == ideal_zone
+
+    raw_obs = [
+        (ob.low, ob.high, "اردربلاک (OB)")
+        for ob in smc["obs"]
+        if ob.direction == expected and ob.high > ob.low
+    ]
+    raw_fvgs = [
+        (fvg.low, fvg.high, "شکاف ارزش منصفانه (FVG)")
+        for fvg in smc["fvgs"]
+        if fvg.direction == expected and fvg.high > fvg.low
+    ]
+
+    candidates: List[Tuple[int, float, float, float, float, str]] = []
+
+    for o_lo, o_hi, _ in raw_obs:
+        for f_lo, f_hi, _ in raw_fvgs:
+            ov_lo, ov_hi = max(o_lo, f_lo), min(o_hi, f_hi)
+            if ov_hi > ov_lo:
+                if bullish and _ov_high_ok(ov_hi, price, max_dist):
+                    dist = price - ov_hi
+                    ref = ov_hi - 0.30 * (ov_hi - ov_lo)
+                    candidates.append((0, dist, ov_lo, ov_hi, ref, "هم‌پوشانی OB+FVG"))
+                elif not bullish and _ov_low_ok(ov_lo, price, max_dist):
+                    dist = ov_lo - price
+                    ref = ov_lo + 0.30 * (ov_hi - ov_lo)
+                    candidates.append((0, dist, ov_lo, ov_hi, ref, "هم‌پوشانی OB+FVG"))
+
+    for lo, hi, label in raw_obs + raw_fvgs:
+        if bullish and _ov_high_ok(hi, price, max_dist):
+            dist = price - hi
+            ref = hi - 0.35 * (hi - lo)
+            prio = 1 if "اردربلاک" in label else 2
+            candidates.append((prio, dist, lo, hi, ref, label))
+        elif not bullish and _ov_low_ok(lo, price, max_dist):
+            dist = lo - price
+            ref = lo + 0.35 * (hi - lo)
+            prio = 1 if "اردربلاک" in label else 2
+            candidates.append((prio, dist, lo, hi, ref, label))
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda x: (x[0], x[1]))
+    _, _, e_lo, e_hi, e_ref, z_type = candidates[0]
+    return e_lo, e_hi, e_ref, z_type, in_pd
 
 
 def refine_entry_layer3(
@@ -277,9 +401,13 @@ def refine_entry_layer3(
     stop_loss: float,
     price: float,
     ltf_smc: Dict[str, Dict[str, Any]],
-) -> Tuple[float, float, float, Optional[str]]:
-    """Layer-3 (5m/1m) refinement: narrows entry zone to a fine LTF OB/FVG
-    and keeps a practical stop buffer so noise does not clip valid entries."""
+) -> Tuple[float, float, float, Optional[str], float]:
+    """Layer-3 (5m/1m) refinement: narrows entry zone to a fine LTF OB/FVG.
+
+    Returns (entry_low, entry_high, entry_reference, tag, stop_loss).
+    FIX: the tightened stop is now returned and used by the caller; when no
+    refinement applies the original stop is returned unchanged.
+    """
     bullish = direction == "LONG"
     target_dir = "BULLISH" if bullish else "BEARISH"
     best_zone: Optional[Tuple[float, float, str, str]] = None
@@ -305,25 +433,24 @@ def refine_entry_layer3(
         if best_zone:
             break
 
+    fallback_ref = (entry_low + entry_high) / 2.0
     if not best_zone:
-        ref = (entry_low + entry_high) / 2.0
-        return entry_low, entry_high, ref, None
+        return entry_low, entry_high, fallback_ref, None, stop_loss
 
     r_low, r_high, tf_used, kind = best_zone
-    r_ref = (r_low + r_high) / 2.0
-    min_buffer = price * 0.003  # at least 0.30% buffer to avoid noise stop-outs
+    r_ref = (r_high - 0.30 * (r_high - r_low)) if bullish else (r_low + 0.30 * (r_high - r_low))
+    min_buffer = price * 0.003
 
     if bullish and r_ref < price and r_low > stop_loss:
-        tight_sl = max(stop_loss, r_low - 0.30 * max(r_high - r_low, price * 0.002))
+        tight_sl = max(stop_loss, r_low - 0.35 * max(r_high - r_low, price * 0.002))
         if r_ref - tight_sl >= min_buffer and tight_sl < r_ref:
-            return r_low, r_high, r_ref, f"لایه ۳ ({tf_used} {kind})"
+            return r_low, r_high, r_ref, f"لایه ۳ ({tf_used} {kind})", tight_sl
     elif not bullish and r_ref > price and r_high < stop_loss:
-        tight_sl = min(stop_loss, r_high + 0.30 * max(r_high - r_low, price * 0.002))
+        tight_sl = min(stop_loss, r_high + 0.35 * max(r_high - r_low, price * 0.002))
         if tight_sl - r_ref >= min_buffer and tight_sl > r_ref:
-            return r_low, r_high, r_ref, f"لایه ۳ ({tf_used} {kind})"
+            return r_low, r_high, r_ref, f"لایه ۳ ({tf_used} {kind})", tight_sl
 
-    ref = (entry_low + entry_high) / 2.0
-    return entry_low, entry_high, ref, None
+    return entry_low, entry_high, fallback_ref, None, stop_loss
 
 
 def _pick_distinct_targets(
@@ -393,7 +520,7 @@ def _empty_setup(
         rationale=[],
         activation_conditions=[],
         invalidation_conditions=[],
-        no_trade_reasons=reasons,
+        no_trade_reasons=list(dict.fromkeys(reasons)),
     )
 
 
@@ -427,61 +554,50 @@ def _evaluate_direction(
     htf_partial = (b4 == expected or b1 == expected)
     htf_opposed = (b4 == opposite and b1 == opposite)
 
+    # Price-action-only scoring (indicator points moved to structure/sweep/zone)
     if htf_aligned:
-        score += 22
+        score += 28
         rationale.append(f"هم‌راستایی کامل تایم‌فریم‌های 4h و 1h با جهت {dir_fa}")
     elif htf_partial:
-        score += 12
+        score += 14
         rationale.append(f"هم‌سویی جزئی تایم‌فریم بالا (4h={_fa_bias(b4)}، 1h={_fa_bias(b1)})")
     else:
-        score -= 8
+        score -= 10
         reasons.append("ساختار 4h و 1h با این جهت هم‌راستا نیست")
 
     if htf_opposed:
+        score -= 12
         reasons.append("تایم‌فریم‌های بالاتر کاملاً در خلاف این جهت هستند")
 
     if b15 == expected:
-        score += 14
+        score += 18
         rationale.append(f"ساختار 15m جهت {_fa_bias(expected)} را تایید می‌کند")
     else:
-        score -= 6
+        score -= 8
         reasons.append("ساختار 15m این جهت را تایید نمی‌کند")
 
     snap = tf_snapshots["15m"]
     smc = tf_smc["15m"]
     price = float(snap["close"])
     atr_value = float(_snapshot_value(snap, "atr14", "atr", default=0.0))
-    rsi_value = float(_snapshot_value(snap, "rsi14", "rsi", default=50.0))
-    ema20 = float(snap["ema20"])
-    ema50 = float(snap["ema50"])
-    ema200 = float(snap["ema200"])
-    macd = float(snap["macd"])
-    macd_signal = float(snap["macd_signal"])
-    macd_hist = float(snap["macd_hist"])
-    prev_hist = float(snap["prev_macd_hist"])
-    vol_ratio = float(snap["vol_ratio"])
 
-    if (
-        not all(
-            _finite(x)
-            for x in (
-                price,
-                atr_value,
-                rsi_value,
-                ema20,
-                ema50,
-                ema200,
-                macd,
-                macd_signal,
-                macd_hist,
-                prev_hist,
-                vol_ratio,
-            )
-        )
-        or price <= 0
-        or atr_value <= 0
-    ):
-        return _empty_setup(direction, config, ["مقادیر اندیکاتورها ناقص یا نامعتبر است"])
+    if not _finite(price) or not _finite(atr_value) or price <= 0 or atr_value <= 0:
+        return _empty_setup(direction, config, reasons + ["قیمت یا ATR نامعتبر است"])
+
+    vol_ratio = _snapshot_value(snap, "vol_ratio", default=None)
+    if _finite(vol_ratio):
+        rationale.append(f"حجم معاملات {float(vol_ratio):.2f} برابر میانگین ۲۰ کندل (اطلاعاتی)")
+
+    vol_info = smc.get("vol") or {"state": "OK"}
+    vol_ok = vol_info.get("state") == "OK"
+    if vol_info.get("state") == "DEAD":
+        score -= 6
+        reasons.append("نوسان بازار بسیار کم و بدون کندل انبساطی است (بازار مرده)")
+    elif vol_info.get("state") == "EXTREME":
+        score -= 6
+        reasons.append("نوسان بازار افراطی و ناپایدار است")
+    elif vol_info.get("breakout"):
+        rationale.append("کندل انبساطی (بریک‌اوت) با نوسان سالم")
 
     sweep_matches = [
         s
@@ -489,27 +605,14 @@ def _evaluate_direction(
         if (("Sellside Sweep" in s) if bullish else ("Buyside Sweep" in s))
     ]
     if sweep_matches:
-        score += 15
+        score += 20
         rationale.append(sweep_matches[-1])
     else:
         reasons.append("شکار نقدینگی معتبر هم‌جهت در تایم‌فریم 15m دیده نشد")
 
-    zones = []
-    for ob in smc["obs"]:
-        if ob.direction == expected:
-            if bullish and ob.high < price and price - ob.high <= 2.5 * atr_value:
-                zones.append((price - ob.high, ob.low, ob.high, "اردربلاک (OB)"))
-            elif not bullish and ob.low > price and ob.low - price <= 2.5 * atr_value:
-                zones.append((ob.low - price, ob.low, ob.high, "اردربلاک (OB)"))
-
-    for fvg in smc["fvgs"]:
-        if fvg.direction == expected:
-            if bullish and fvg.high < price and price - fvg.high <= 2.5 * atr_value:
-                zones.append((price - fvg.high, fvg.low, fvg.high, "شکاف ارزش منصفانه (FVG)"))
-            elif not bullish and fvg.low > price and fvg.low - price <= 2.5 * atr_value:
-                zones.append((fvg.low - price, fvg.low, fvg.high, "شکاف ارزش منصفانه (FVG)"))
-
-    if not zones:
+    fibs = smc["fibs"]
+    zone_pick = _select_best_15m_zone(bullish, price, atr_value, smc, fibs)
+    if zone_pick is None:
         return _empty_setup(
             direction,
             config,
@@ -517,15 +620,15 @@ def _evaluate_direction(
             "NO_TRADE",
         )
 
-    zones.sort(key=lambda x: x[0])
-    _, entry_low, entry_high, zone_type = zones[0]
+    entry_low, entry_high, entry_reference, zone_type, zone_ok = zone_pick
     if entry_low <= 0 or entry_high <= entry_low:
-        return _empty_setup(direction, config, ["محدوده ورود نامعتبر است"], "NO_TRADE")
-    score += 10
-    rationale.append(f"نزدیک‌ترین ناحیه 15m: {zone_type} [{entry_low:.8g} تا {entry_high:.8g}]")
+        return _empty_setup(direction, config, reasons + ["محدوده ورود نامعتبر است"], "NO_TRADE")
 
-    fibs = smc["fibs"]
-    zone_ok = fibs["zone"] == ("DISCOUNT" if bullish else "PREMIUM")
+    score += 18 if "هم‌پوشانی" in zone_type else 12
+    rationale.append(
+        f"ناحیه نقطه‌زن 15m: {zone_type} [{_fmt_px(entry_low)} تا {_fmt_px(entry_high)}] (ورود مرجع: {_fmt_px(entry_reference)})"
+    )
+
     zone_fa = (
         "دیسکانت (پایین)"
         if fibs["zone"] == "DISCOUNT"
@@ -534,79 +637,54 @@ def _evaluate_direction(
         else "تعادل (میانه)"
     )
     if zone_ok:
-        score += 10
+        score += 12
         rationale.append(f"قیمت در محدوده مناسب {zone_fa} قرار دارد")
     else:
-        score -= 5
+        score -= 6
         reasons.append(f"قیمت در محدوده ایده‌آل نیست (وضعیت فعلی: {zone_fa})")
 
-    ema_ok = (
-        ema20 > ema50 > ema200 and price > ema20
-        if bullish
-        else ema20 < ema50 < ema200 and price < ema20
-    )
-    if ema_ok:
-        score += 9
-        rationale.append("ترتیب میانگین‌های متحرک EMA20/50/200 هم‌جهت است")
-    else:
-        rationale.append("میانگین‌های متحرک در حالت اصلاح یا گذار هستند")
-
-    rsi_ok = 40 <= rsi_value <= 70 if bullish else 30 <= rsi_value <= 60
-    if rsi_ok:
-        score += 7
-        rationale.append(f"مومنتوم RSI در بازه مناسب ({rsi_value:.1f})")
-    else:
-        rationale.append(f"RSI در سطح {rsi_value:.1f} قرار دارد")
-
-    macd_ok = (
-        macd > macd_signal and macd_hist >= prev_hist
-        if bullish
-        else macd < macd_signal and macd_hist <= prev_hist
-    )
-    if macd_ok:
-        score += 7
-        rationale.append("مومنتوم MACD این جهت را همراهی می‌کند")
-    else:
-        rationale.append("MACD در انتظار تایید بیشتر است")
-
-    if vol_ratio >= 0.85:
-        score += 6
-        rationale.append(f"حجم معاملات {vol_ratio:.2f} برابر میانگین ۲۰ کندل")
-    else:
-        rationale.append(f"حجم معاملات پایین‌تر از میانگین ({vol_ratio:.2f}x)")
-
-    entry_reference = (entry_low + entry_high) / 2.0
+    max_stop_dist = float(getattr(config, "max_stop_atr_mult", 6.0)) * atr_value
 
     if bullish:
         stop_loss = min(entry_low - 0.35 * atr_value, float(fibs["leg_low"]) - 0.20 * atr_value)
         if stop_loss <= 0 or stop_loss >= entry_reference:
-            return _empty_setup(direction, config, ["حد ضرر ساختاری لانگ نامعتبر است"], "NO_TRADE")
-        entry_low, entry_high, entry_reference, ltf_tag = refine_entry_layer3(
+            return _empty_setup(direction, config, reasons + ["حد ضرر ساختاری لانگ نامعتبر است"], "NO_TRADE")
+        entry_low, entry_high, entry_reference, ltf_tag, stop_loss = refine_entry_layer3(
             direction, entry_low, entry_high, stop_loss, price, ltf_smc or {}
         )
         if ltf_tag:
-            score += 5
-            rationale.append(f"پالایش دقیق ورود با {ltf_tag}")
+            score += 8
+            rationale.append(f"پالایش نقطه‌زن ورود با {ltf_tag} -> ورود {_fmt_px(entry_reference)}")
         risk_distance = entry_reference - stop_loss
         if risk_distance <= 0:
-            return _empty_setup(direction, config, ["فاصله ریسک تا حد ضرر نامعتبر است"], "NO_TRADE")
+            return _empty_setup(direction, config, reasons + ["فاصله ریسک تا حد ضرر نامعتبر است"], "NO_TRADE")
         raw_targets = [float(fibs["bull_ext_1272"]), float(fibs["bull_ext_1618"])]
         raw_targets += [s.price for s in smc["swings"] if s.kind == "HIGH" and s.price > entry_reference]
     else:
         stop_loss = max(entry_high + 0.35 * atr_value, float(fibs["leg_high"]) + 0.20 * atr_value)
         if stop_loss <= entry_reference:
-            return _empty_setup(direction, config, ["حد ضرر ساختاری شورت نامعتبر است"], "NO_TRADE")
-        entry_low, entry_high, entry_reference, ltf_tag = refine_entry_layer3(
+            return _empty_setup(direction, config, reasons + ["حد ضرر ساختاری شورت نامعتبر است"], "NO_TRADE")
+        entry_low, entry_high, entry_reference, ltf_tag, stop_loss = refine_entry_layer3(
             direction, entry_low, entry_high, stop_loss, price, ltf_smc or {}
         )
         if ltf_tag:
-            score += 5
-            rationale.append(f"پالایش دقیق ورود با {ltf_tag}")
+            score += 8
+            rationale.append(f"پالایش نقطه‌زن ورود با {ltf_tag} -> ورود {_fmt_px(entry_reference)}")
         risk_distance = stop_loss - entry_reference
         if risk_distance <= 0:
-            return _empty_setup(direction, config, ["فاصله ریسک تا حد ضرر نامعتبر است"], "NO_TRADE")
+            return _empty_setup(direction, config, reasons + ["فاصله ریسک تا حد ضرر نامعتبر است"], "NO_TRADE")
         raw_targets = [float(fibs["bear_ext_1272"]), float(fibs["bear_ext_1618"])]
         raw_targets += [s.price for s in smc["swings"] if s.kind == "LOW" and 0 < s.price < entry_reference]
+
+    # FIX: cap stop distance so a huge last leg cannot create an absurd stop
+    if risk_distance > max_stop_dist:
+        return _empty_setup(
+            direction,
+            config,
+            reasons
+            + [f"فاصله حد ضرر ({risk_distance / atr_value:.1f} ATR) از سقف مجاز بیشتر است"],
+            "NO_TRADE",
+        )
 
     picked = _pick_distinct_targets(
         bullish=bullish,
@@ -627,20 +705,26 @@ def _evaluate_direction(
     target_1, target_2, rr1, rr2 = picked
 
     score = round(min(100.0, max(0.0, score)), 1)
-    if score < config.min_confluence_score:
+    score_ok = score >= config.min_confluence_score
+    if not score_ok:
         reasons.append(f"امتیاز همگرایی {score} کمتر از حداقل {config.min_confluence_score} است")
-    if not market_tradeable:
-        reasons.extend(market_block_reasons)
 
     reasons = list(dict.fromkeys(reasons))
     structure_ok = (htf_aligned or htf_partial) and (b15 == expected) and not htf_opposed
 
-    if not reasons and structure_ok and bool(sweep_matches):
+    summary_line = (
+        f"خلاصه تحلیل {dir_fa}: ساختار 4H={_fa_bias(b4)}، 1H={_fa_bias(b1)}، 15m={_fa_bias(b15)} "
+        f"| محدوده {zone_fa} | ورود {_fmt_px(entry_reference)} | حد ضرر {_fmt_px(stop_loss)} "
+        f"| TP1={_fmt_px(target_1)} (RR {rr1:.2f}) | TP2={_fmt_px(target_2)} (RR {rr2:.2f})"
+    )
+    rationale.insert(0, summary_line)
+
+    if market_tradeable and score_ok and structure_ok and vol_ok and bool(sweep_matches):
         status = "CONFIRMED"
     elif (
         market_tradeable
         and not htf_opposed
-        and score >= max(66.0, config.min_confluence_score + 6.0)
+        and score >= max(68.0, config.min_confluence_score + 6.0)
         and (b15 == expected or htf_aligned)
     ):
         status = "CONDITIONAL"
@@ -649,20 +733,20 @@ def _evaluate_direction(
 
     if bullish:
         activation = [
-            f"بازگشت قیمت به محدوده [{entry_low:.8g} تا {entry_high:.8g}]",
+            f"بازگشت قیمت به محدوده [{_fmt_px(entry_low)} تا {_fmt_px(entry_high)}] (نقطه مرجع {_fmt_px(entry_reference)})",
             "بسته شدن کندل تایید صعودی در داخل یا بالای محدوده",
         ]
         invalidation = [
-            f"بسته شدن کندل زیر حد ضرر {stop_loss:.8g}",
+            f"بسته شدن کندل زیر حد ضرر {_fmt_px(stop_loss)}",
             "تغییر ساختار 15m به نزولی (CHoCH/BOS نزولی)",
         ]
     else:
         activation = [
-            f"بازگشت قیمت به محدوده [{entry_low:.8g} تا {entry_high:.8g}]",
+            f"بازگشت قیمت به محدوده [{_fmt_px(entry_low)} تا {_fmt_px(entry_high)}] (نقطه مرجع {_fmt_px(entry_reference)})",
             "بسته شدن کندل تایید نزولی در داخل یا پایین محدوده",
         ]
         invalidation = [
-            f"بسته شدن کندل بالای حد ضرر {stop_loss:.8g}",
+            f"بسته شدن کندل بالای حد ضرر {_fmt_px(stop_loss)}",
             "تغییر ساختار 15m به صعودی (CHoCH/BOS صعودی)",
         ]
 
@@ -725,7 +809,7 @@ def analyze_symbol(
         elif float(quote_volume) < config.min_24h_quote_volume_usdt:
             market_reasons.append("حجم معاملات ۲۴ ساعته کمتر از حداقل تعیین‌شده است")
 
-        now_ms = __import__("time").time_ns() // 1_000_000
+        now_ms = time.time_ns() // 1_000_000
         price_ts = getattr(ctx, "price_fetched_at_ms", None) or getattr(ctx, "fetched_at_ms", None)
         book_ts = getattr(ctx, "orderbook_fetched_at_ms", None)
         if price_ts is None or now_ms - int(price_ts) > config.max_market_data_age_ms or now_ms < int(price_ts):
@@ -753,8 +837,6 @@ def analyze_symbol(
 
             if "atr14" not in snapshot and "atr" in snapshot:
                 snapshot["atr14"] = snapshot["atr"]
-            if "rsi14" not in snapshot and "rsi" in snapshot:
-                snapshot["rsi14"] = snapshot["rsi"]
 
             swings = detect_swings(df)
             bias, events = detect_structure_bos_choch(df, swings)
@@ -772,6 +854,7 @@ def analyze_symbol(
                 "obs": obs,
                 "fvgs": fvgs,
                 "fibs": fibs,
+                "vol": assess_volatility(df),
             }
         except (KeyError, TypeError, ValueError, IndexError, ArithmeticError) as exc:
             tf_bias[tf] = "UNAVAILABLE"
@@ -793,10 +876,7 @@ def analyze_symbol(
     if missing:
         market_reasons.append("داده یا اندیکاتور ناکافی در تایم‌فریم‌های: " + ", ".join(missing))
 
-    if ctx is None or missing:
-        market_tradeable = False
-    else:
-        market_tradeable = len(market_reasons) == 0
+    market_tradeable = False if (ctx is None or missing) else (len(market_reasons) == 0)
 
     if tf_bias.get("4h") == "BULLISH" and tf_bias.get("1h") == "BULLISH":
         mtf_alignment = "ALIGNED_BULLISH"
