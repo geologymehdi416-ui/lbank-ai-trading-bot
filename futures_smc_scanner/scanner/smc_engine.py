@@ -311,14 +311,14 @@ def refine_entry_layer3(
 
     r_low, r_high, tf_used, kind = best_zone
     r_ref = (r_low + r_high) / 2.0
-    min_buffer = price * 0.0025
+    min_buffer = price * 0.003  # at least 0.30% buffer to avoid noise stop-outs
 
     if bullish and r_ref < price and r_low > stop_loss:
-        tight_sl = max(stop_loss, r_low - 0.25 * max(r_high - r_low, price * 0.0015))
+        tight_sl = max(stop_loss, r_low - 0.30 * max(r_high - r_low, price * 0.002))
         if r_ref - tight_sl >= min_buffer and tight_sl < r_ref:
             return r_low, r_high, r_ref, f"لایه ۳ ({tf_used} {kind})"
     elif not bullish and r_ref > price and r_high < stop_loss:
-        tight_sl = min(stop_loss, r_high + 0.25 * max(r_high - r_low, price * 0.0015))
+        tight_sl = min(stop_loss, r_high + 0.30 * max(r_high - r_low, price * 0.002))
         if tight_sl - r_ref >= min_buffer and tight_sl > r_ref:
             return r_low, r_high, r_ref, f"لایه ۳ ({tf_used} {kind})"
 
@@ -416,25 +416,35 @@ def _evaluate_direction(
 
     bullish = direction == "LONG"
     expected = "BULLISH" if bullish else "BEARISH"
+    opposite = "BEARISH" if bullish else "BULLISH"
     dir_fa = "لانگ (خرید)" if bullish else "شورت (فروش)"
     reasons = list(dict.fromkeys(market_block_reasons))
     rationale: List[str] = []
     score = 0.0
 
     b4, b1, b15 = mtf_bias.get("4h"), mtf_bias.get("1h"), mtf_bias.get("15m")
-    if b4 == expected and b1 == expected:
-        score += 20
+    htf_aligned = (b4 == expected and b1 == expected)
+    htf_partial = (b4 == expected or b1 == expected)
+    htf_opposed = (b4 == opposite and b1 == opposite)
+
+    if htf_aligned:
+        score += 22
         rationale.append(f"هم‌راستایی کامل تایم‌فریم‌های 4h و 1h با جهت {dir_fa}")
-    elif b4 == expected or b1 == expected:
+    elif htf_partial:
         score += 12
         rationale.append(f"هم‌سویی جزئی تایم‌فریم بالا (4h={_fa_bias(b4)}، 1h={_fa_bias(b1)})")
     else:
+        score -= 8
         reasons.append("ساختار 4h و 1h با این جهت هم‌راستا نیست")
 
+    if htf_opposed:
+        reasons.append("تایم‌فریم‌های بالاتر کاملاً در خلاف این جهت هستند")
+
     if b15 == expected:
-        score += 12
+        score += 14
         rationale.append(f"ساختار 15m جهت {_fa_bias(expected)} را تایید می‌کند")
     else:
+        score -= 6
         reasons.append("ساختار 15m این جهت را تایید نمی‌کند")
 
     snap = tf_snapshots["15m"]
@@ -479,7 +489,7 @@ def _evaluate_direction(
         if (("Sellside Sweep" in s) if bullish else ("Buyside Sweep" in s))
     ]
     if sweep_matches:
-        score += 14
+        score += 15
         rationale.append(sweep_matches[-1])
     else:
         reasons.append("شکار نقدینگی معتبر هم‌جهت در تایم‌فریم 15m دیده نشد")
@@ -487,16 +497,16 @@ def _evaluate_direction(
     zones = []
     for ob in smc["obs"]:
         if ob.direction == expected:
-            if bullish and ob.high < price and price - ob.high <= 3.0 * atr_value:
+            if bullish and ob.high < price and price - ob.high <= 2.5 * atr_value:
                 zones.append((price - ob.high, ob.low, ob.high, "اردربلاک (OB)"))
-            elif not bullish and ob.low > price and ob.low - price <= 3.0 * atr_value:
+            elif not bullish and ob.low > price and ob.low - price <= 2.5 * atr_value:
                 zones.append((ob.low - price, ob.low, ob.high, "اردربلاک (OB)"))
 
     for fvg in smc["fvgs"]:
         if fvg.direction == expected:
-            if bullish and fvg.high < price and price - fvg.high <= 3.0 * atr_value:
+            if bullish and fvg.high < price and price - fvg.high <= 2.5 * atr_value:
                 zones.append((price - fvg.high, fvg.low, fvg.high, "شکاف ارزش منصفانه (FVG)"))
-            elif not bullish and fvg.low > price and fvg.low - price <= 3.0 * atr_value:
+            elif not bullish and fvg.low > price and fvg.low - price <= 2.5 * atr_value:
                 zones.append((fvg.low - price, fvg.low, fvg.high, "شکاف ارزش منصفانه (FVG)"))
 
     if not zones:
@@ -516,11 +526,18 @@ def _evaluate_direction(
 
     fibs = smc["fibs"]
     zone_ok = fibs["zone"] == ("DISCOUNT" if bullish else "PREMIUM")
-    zone_fa = "دیسکانت (پایین)" if fibs["zone"] == "DISCOUNT" else "پریمیوم (بالا)" if fibs["zone"] == "PREMIUM" else "تعادل (میانه)"
+    zone_fa = (
+        "دیسکانت (پایین)"
+        if fibs["zone"] == "DISCOUNT"
+        else "پریمیوم (بالا)"
+        if fibs["zone"] == "PREMIUM"
+        else "تعادل (میانه)"
+    )
     if zone_ok:
-        score += 8
+        score += 10
         rationale.append(f"قیمت در محدوده مناسب {zone_fa} قرار دارد")
     else:
+        score -= 5
         reasons.append(f"قیمت در محدوده ایده‌آل نیست (وضعیت فعلی: {zone_fa})")
 
     ema_ok = (
@@ -529,12 +546,12 @@ def _evaluate_direction(
         else ema20 < ema50 < ema200 and price < ema20
     )
     if ema_ok:
-        score += 10
+        score += 9
         rationale.append("ترتیب میانگین‌های متحرک EMA20/50/200 هم‌جهت است")
     else:
         rationale.append("میانگین‌های متحرک در حالت اصلاح یا گذار هستند")
 
-    rsi_ok = 40 <= rsi_value <= 72 if bullish else 28 <= rsi_value <= 60
+    rsi_ok = 40 <= rsi_value <= 70 if bullish else 30 <= rsi_value <= 60
     if rsi_ok:
         score += 7
         rationale.append(f"مومنتوم RSI در بازه مناسب ({rsi_value:.1f})")
@@ -561,14 +578,14 @@ def _evaluate_direction(
     entry_reference = (entry_low + entry_high) / 2.0
 
     if bullish:
-        stop_loss = min(entry_low - 0.30 * atr_value, float(fibs["leg_low"]) - 0.20 * atr_value)
+        stop_loss = min(entry_low - 0.35 * atr_value, float(fibs["leg_low"]) - 0.20 * atr_value)
         if stop_loss <= 0 or stop_loss >= entry_reference:
             return _empty_setup(direction, config, ["حد ضرر ساختاری لانگ نامعتبر است"], "NO_TRADE")
         entry_low, entry_high, entry_reference, ltf_tag = refine_entry_layer3(
             direction, entry_low, entry_high, stop_loss, price, ltf_smc or {}
         )
         if ltf_tag:
-            score += 6
+            score += 5
             rationale.append(f"پالایش دقیق ورود با {ltf_tag}")
         risk_distance = entry_reference - stop_loss
         if risk_distance <= 0:
@@ -576,14 +593,14 @@ def _evaluate_direction(
         raw_targets = [float(fibs["bull_ext_1272"]), float(fibs["bull_ext_1618"])]
         raw_targets += [s.price for s in smc["swings"] if s.kind == "HIGH" and s.price > entry_reference]
     else:
-        stop_loss = max(entry_high + 0.30 * atr_value, float(fibs["leg_high"]) + 0.20 * atr_value)
+        stop_loss = max(entry_high + 0.35 * atr_value, float(fibs["leg_high"]) + 0.20 * atr_value)
         if stop_loss <= entry_reference:
             return _empty_setup(direction, config, ["حد ضرر ساختاری شورت نامعتبر است"], "NO_TRADE")
         entry_low, entry_high, entry_reference, ltf_tag = refine_entry_layer3(
             direction, entry_low, entry_high, stop_loss, price, ltf_smc or {}
         )
         if ltf_tag:
-            score += 6
+            score += 5
             rationale.append(f"پالایش دقیق ورود با {ltf_tag}")
         risk_distance = stop_loss - entry_reference
         if risk_distance <= 0:
@@ -616,9 +633,16 @@ def _evaluate_direction(
         reasons.extend(market_block_reasons)
 
     reasons = list(dict.fromkeys(reasons))
-    if not reasons:
+    structure_ok = (htf_aligned or htf_partial) and (b15 == expected) and not htf_opposed
+
+    if not reasons and structure_ok and bool(sweep_matches):
         status = "CONFIRMED"
-    elif market_tradeable and score >= max(63.0, config.min_confluence_score + 5.0):
+    elif (
+        market_tradeable
+        and not htf_opposed
+        and score >= max(66.0, config.min_confluence_score + 6.0)
+        and (b15 == expected or htf_aligned)
+    ):
         status = "CONDITIONAL"
     else:
         status = "NO_TRADE"
@@ -792,17 +816,16 @@ def analyze_symbol(
         market_tradeable, market_reasons, config, ltf_smc=ltf_smc
     )
 
-    # Avoid conflicting dual setups on the same coin unless there is a clear gap
     if (
         long_setup.status in ("CONFIRMED", "CONDITIONAL")
         and short_setup.status in ("CONFIRMED", "CONDITIONAL")
     ):
-        if long_setup.confluence_score > short_setup.confluence_score + 4.0:
+        if long_setup.confluence_score >= short_setup.confluence_score:
             short_setup.status = "NO_TRADE"
             short_setup.no_trade_reasons = list(
                 dict.fromkeys(short_setup.no_trade_reasons + ["اولویت با ستاپ لانگ هم‌امتیاز بالاتر است"])
             )
-        elif short_setup.confluence_score > long_setup.confluence_score + 4.0:
+        else:
             long_setup.status = "NO_TRADE"
             long_setup.no_trade_reasons = list(
                 dict.fromkeys(long_setup.no_trade_reasons + ["اولویت با ستاپ شورت هم‌امتیاز بالاتر است"])
