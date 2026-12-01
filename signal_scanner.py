@@ -4,8 +4,7 @@
 signal_scanner.py
 -----------------
 Analysis-only crypto futures signal scanner (NO order execution).
-Combines ICT concepts (BSL/SSL, EQH/EQL, Sweep, Displacement/MSS, FVG, OB, OTE 0.618-0.705-0.786)
-with 3-Layer Liquidity & LTF (5m/1m) refinement, Entry, Stop Loss, TP1/TP2/TP3, and analysis.
+Adapts ICT/liquidity/OB/FVG/OTE & 3-layer LTF refinement per active liquid symbol.
 """
 from __future__ import annotations
 
@@ -25,15 +24,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 log = logging.getLogger("signal_scanner")
 
-# --------------------------------------------------------------------------
-# Balanced Configuration
-# --------------------------------------------------------------------------
 LBANK_BASE = os.getenv("LBANK_BASE_URL", "https://api.lbkex.com").rstrip("/")
 DEFAULT_SYMBOLS = (
     "BTC_USDT,ETH_USDT,SOL_USDT,BNB_USDT,XRP_USDT,"
     "DOGE_USDT,ADA_USDT,AVAX_USDT,LINK_USDT,"
     "DOT_USDT,LTC_USDT,ATOM_USDT,NEAR_USDT,BCH_USDT,"
-    "TRX_USDT,HBAR_USDT,ICP_USDT,FIL_USDT,ETC_USDT,XLM_USDT,ALGO_USDT,AGT_USDT,AKE_USDT"
+    "TRX_USDT,HBAR_USDT,ICP_USDT,FIL_USDT,ETC_USDT,XLM_USDT,ALGO_USDT"
 )
 
 
@@ -53,6 +49,7 @@ MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 1.8)
 MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 2.5)
 MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.35)
 MIN_CANDLES = 80
+MIN_AVG_VOL_15M = _env_float("MIN_AVG_VOL_15M", 0.0)
 
 FEE_PCT = _env_float("FEE_PCT", 0.06)
 MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.4)
@@ -80,9 +77,6 @@ class ScanError(Exception):
     """Recoverable error for a single symbol / request."""
 
 
-# --------------------------------------------------------------------------
-# HTTP with throttling and retries
-# --------------------------------------------------------------------------
 _last_req = 0.0
 
 
@@ -104,7 +98,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/4.5", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-ict/4.6", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -131,9 +125,13 @@ def http_json(
     raise ScanError("request failed (%s)" % last_err)
 
 
-# --------------------------------------------------------------------------
-# Market Data
-# --------------------------------------------------------------------------
+def normalize_symbol(raw: str) -> str:
+    s = raw.strip().upper().replace("-", "_").replace("/", "_")
+    if "_" not in s and s.endswith("USDT") and len(s) > 4:
+        s = s[:-4] + "_USDT"
+    return s
+
+
 class Candles:
     def __init__(self, rows: List[Tuple[float, float, float, float, float, float]]):
         self.t = [r[0] for r in rows]
@@ -206,9 +204,6 @@ def fetch_pairs() -> Optional[set]:
     return pairs if "btc_usdt" in pairs else None
 
 
-# --------------------------------------------------------------------------
-# Technical & Market Structure Primitives
-# --------------------------------------------------------------------------
 def atr(h: List[float], l: List[float], c: List[float], n: int = 14) -> List[float]:
     trs = [h[0] - l[0]]
     for i in range(1, len(c)):
@@ -298,9 +293,21 @@ def build_tf(cs: Candles, name: str) -> Dict[str, Any]:
     }
 
 
-# --------------------------------------------------------------------------
-# ICT, Liquidity Hunt & 3-Layer LTF Refinement
-# --------------------------------------------------------------------------
+def coin_volatility_profile(D: Dict[str, Dict[str, Any]], price: float) -> Dict[str, Any]:
+    atr15_pct = (D["15m"]["atr"] / price) * 100.0 if price > 0 else 0.0
+    vols = D["15m"]["cs"].v[-30:]
+    avg_vol = sum(vols) / len(vols) if vols else 0.0
+    # High-volatility alts need slightly wider sweep tolerance and SL buffer
+    high_vol = atr15_pct >= 0.85
+    return {
+        "atr15_pct": atr15_pct,
+        "avg_vol_15m": avg_vol,
+        "high_vol": high_vol,
+        "sweep_pen_atr": 0.08 if high_vol else 0.05,
+        "sl_buf_atr": 0.45 if high_vol else 0.35,
+    }
+
+
 def ict_liquidity_pools(d: Dict[str, Any], price: float) -> Dict[str, Any]:
     tol = 0.2 * d["atr"]
     above = [p for _, p in d["highs"] if p > price]
@@ -312,7 +319,9 @@ def ict_liquidity_pools(d: Dict[str, Any], price: float) -> Dict[str, Any]:
     return {"bsl": bsl, "ssl": ssl, "eqh": eqh, "eql": eql, "tf": d["name"]}
 
 
-def detect_sweep(d: Dict[str, Any], side: str, lookback: int = 24) -> Optional[Dict[str, Any]]:
+def detect_sweep(
+    d: Dict[str, Any], side: str, lookback: int = 24, pen_atr: float = 0.05
+) -> Optional[Dict[str, Any]]:
     cs: Candles = d["cs"]
     n = len(cs)
     a = d["atr"]
@@ -324,16 +333,16 @@ def detect_sweep(d: Dict[str, Any], side: str, lookback: int = 24) -> Optional[D
                 continue
             if long:
                 ok = (
-                    cs.l[j] < lvl - 0.05 * a
+                    cs.l[j] < lvl - pen_atr * a
                     and cs.c[j] >= lvl - 0.02 * a
-                    and all(x >= lvl - 0.05 * a for x in cs.c[si + 1:j])
+                    and all(x >= lvl - pen_atr * a for x in cs.c[si + 1:j])
                 )
                 ext = min(cs.l[j:]) if ok else 0.0
             else:
                 ok = (
-                    cs.h[j] > lvl + 0.05 * a
+                    cs.h[j] > lvl + pen_atr * a
                     and cs.c[j] <= lvl + 0.02 * a
-                    and all(x <= lvl + 0.05 * a for x in cs.c[si + 1:j])
+                    and all(x <= lvl + pen_atr * a for x in cs.c[si + 1:j])
                 )
                 ext = max(cs.h[j:]) if ok else 0.0
             if ok:
@@ -421,7 +430,7 @@ def _zones_for(d: Dict[str, Any], side: str) -> List[Dict[str, Any]]:
 
 
 def pick_ict_zone(
-    ds: List[Dict[str, Any]], side: str, price: float, atr15: float
+    ds: List[Dict[str, Any]], side: str, price: float
 ) -> Optional[Dict[str, Any]]:
     long = side == "LONG"
     allz: List[Dict[str, Any]] = []
@@ -479,13 +488,14 @@ def ltf_refine_entry(
     base_entry: float,
     base_sl: float,
     price: float,
+    prof: Dict[str, Any],
 ) -> Tuple[float, float, Optional[str]]:
     ltf_layers: List[Dict[str, Any]] = [D["5m"]]
     if D.get("1m") and D["5m"]["trend"] == ("UP" if side == "LONG" else "DOWN"):
         ltf_layers.append(D["1m"])
 
     for layer in ltf_layers:
-        micro_sw = detect_sweep(layer, side, lookback=16)
+        micro_sw = detect_sweep(layer, side, lookback=16, pen_atr=prof["sweep_pen_atr"])
         zones = _zones_for(layer, side)
         band = max(abs(base_entry - base_sl) * 1.1, 0.8 * layer["atr"])
 
@@ -503,7 +513,7 @@ def ltf_refine_entry(
                     if side == "LONG"
                     else best["bottom"] + 0.25 * (best["top"] - best["bottom"])
                 )
-                buf = 0.40 * layer["atr"]
+                buf = prof["sl_buf_atr"] * layer["atr"]
                 micro_lvl = ltf_micro_liquidity(layer, side, refined_entry)
                 if side == "LONG":
                     anchor_low = min(best["bottom"], micro_sw["extreme"]) if micro_sw else best["bottom"]
@@ -567,9 +577,6 @@ def current_session_fa() -> str:
     return "سشن نیویورک"
 
 
-# --------------------------------------------------------------------------
-# Balanced Multi-Target & Entry Builder
-# --------------------------------------------------------------------------
 def _build_targets(
     D: Dict[str, Dict[str, Any]],
     side: str,
@@ -643,7 +650,6 @@ def _candidate_side(
     pd_: Optional[Dict[str, Any]],
 ) -> Optional[str]:
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
-    # Prevent strong HTF vs LTF contradiction
     if d4["trend"] == "DOWN" and d1["trend"] == "UP" and d15["trend"] == "UP":
         return None
     if d4["trend"] == "UP" and d1["trend"] == "DOWN" and d15["trend"] == "DOWN":
@@ -711,7 +717,12 @@ def _build_analysis_note(
     )
 
 
-def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[Dict[str, Any]]:
+def build_balanced_plan(
+    D: Dict[str, Dict[str, Any]], price: float, prof: Dict[str, Any]
+) -> Optional[Dict[str, Any]]:
+    if MIN_AVG_VOL_15M > 0 and prof.get("avg_vol_15m", 0.0) < MIN_AVG_VOL_15M:
+        return None
+
     d15, d1 = D["15m"], D["1h"]
     atr15 = d15["atr"]
     leg = active_chart_leg(d15) or active_chart_leg(d1)
@@ -723,7 +734,9 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
     if not side:
         return None
 
-    sweep_obj = detect_sweep(d15, side, 24) or detect_sweep(D["5m"], side, 24)
+    pen = prof["sweep_pen_atr"]
+    buf_atr = prof["sl_buf_atr"]
+    sweep_obj = detect_sweep(d15, side, 24, pen) or detect_sweep(D["5m"], side, 24, pen)
     mss_obj = detect_displacement_mss(d15, side, sweep_obj) or detect_displacement_mss(
         D["5m"], side, sweep_obj
     )
@@ -737,11 +750,11 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
             return None
 
     A, B, diff = leg["A"], leg["B"], leg["diff"]
-    zone = pick_ict_zone([d15, D["5m"]], side, price, atr15)
+    zone = pick_ict_zone([d15, D["5m"]], side, price)
 
     if side == "SHORT":
         ote_entry = min(price * (1.0 + MAX_ENTRY_DIST_PCT * 0.4 / 100.0), max(price, B + 0.50 * diff))
-        ote_sl = max(ote_entry * (1.0 + MIN_STOP_PCT / 100.0), B + 0.786 * diff + 0.30 * atr15)
+        ote_sl = max(ote_entry * (1.0 + MIN_STOP_PCT / 100.0), B + 0.786 * diff + buf_atr * atr15)
         if zone:
             prox_edge = zone["bottom"] + 0.25 * (zone["top"] - zone["bottom"])
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
@@ -751,7 +764,7 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
                 if abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
                 else ote_entry
             )
-            sl = max(ote_sl, zone["top"] + 0.30 * atr15)
+            sl = max(ote_sl, zone["top"] + buf_atr * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
             entry = ote_entry
@@ -763,7 +776,7 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
             return None
     else:
         ote_entry = max(price * (1.0 - MAX_ENTRY_DIST_PCT * 0.4 / 100.0), min(price, B - 0.50 * diff))
-        ote_sl = min(ote_entry * (1.0 - MIN_STOP_PCT / 100.0), B - 0.786 * diff - 0.30 * atr15)
+        ote_sl = min(ote_entry * (1.0 - MIN_STOP_PCT / 100.0), B - 0.786 * diff - buf_atr * atr15)
         if zone:
             prox_edge = zone["top"] - 0.25 * (zone["top"] - zone["bottom"])
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
@@ -773,7 +786,7 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
                 if abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
                 else ote_entry
             )
-            sl = min(ote_sl, zone["bottom"] - 0.30 * atr15)
+            sl = min(ote_sl, zone["bottom"] - buf_atr * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
             entry = ote_entry
@@ -784,7 +797,7 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
         if price <= sl:
             return None
 
-    entry, sl, ltf_tag = ltf_refine_entry(D, side, entry, sl, price)
+    entry, sl, ltf_tag = ltf_refine_entry(D, side, entry, sl, price, prof)
     if ltf_tag:
         model_tag = "%s | %s" % (model_tag, ltf_tag)
 
@@ -844,9 +857,6 @@ def build_balanced_plan(D: Dict[str, Dict[str, Any]], price: float) -> Optional[
     }
 
 
-# --------------------------------------------------------------------------
-# Reporting & Formatting
-# --------------------------------------------------------------------------
 def fmt_price(p: float) -> str:
     if p >= 1000:
         return "%.2f" % p
@@ -921,6 +931,7 @@ def coin_view_fa(r: Dict[str, Any]) -> str:
     D = r["D"]
     price = r["price"]
     liq = r["liq"]
+    prof = r.get("prof", {})
     score = 0
     for tf, w in (("4h", 2), ("1h", 2), ("15m", 1)):
         t = D[tf]["trend"]
@@ -933,7 +944,10 @@ def coin_view_fa(r: Dict[str, Any]) -> str:
     strength = "قوی" if abs(score) >= 3 else "ضعیف" if abs(score) >= 1 else "خنثی"
     side = "LONG" if bias == "لانگ" else "SHORT" if bias == "شورت" else None
     sw_obj = (
-        (detect_sweep(D["15m"], side, 24) or detect_sweep(D["5m"], side, 24))
+        (
+            detect_sweep(D["15m"], side, 24, prof.get("sweep_pen_atr", 0.05))
+            or detect_sweep(D["5m"], side, 24, prof.get("sweep_pen_atr", 0.05))
+        )
         if side
         else None
     )
@@ -1007,9 +1021,6 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]]) 
     return "\n".join(lines)
 
 
-# --------------------------------------------------------------------------
-# Execution & Telegram
-# --------------------------------------------------------------------------
 def analyze_symbol(symbol: str) -> Dict[str, Any]:
     C = {tf: fetch_klines(symbol, tf) for tf in ("4h", "1h", "15m", "5m")}
     try:
@@ -1024,9 +1035,10 @@ def analyze_symbol(symbol: str) -> Dict[str, Any]:
     last_close = D["5m"]["close"]
     if abs(price - last_close) / last_close > 0.02:
         price = last_close
-    plan = build_balanced_plan(D, price)
+    prof = coin_volatility_profile(D, price)
+    plan = build_balanced_plan(D, price, prof)
     liq = ict_liquidity_pools(D["15m"], price)
-    return {"symbol": symbol, "price": price, "D": D, "plan": plan, "liq": liq}
+    return {"symbol": symbol, "price": price, "D": D, "plan": plan, "liq": liq, "prof": prof}
 
 
 def to_plain(text: str) -> str:
@@ -1099,7 +1111,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         level=logging.DEBUG if args.verbose else logging.INFO,
         format="%(asctime)s %(levelname)s %(message)s",
     )
-    symbols = [s.strip().upper() for s in args.symbols.split(",") if s.strip()]
+    symbols = [normalize_symbol(s) for s in args.symbols.split(",") if s.strip()]
+    # Preserve order while deduplicating
+    symbols = list(dict.fromkeys(symbols))
     if not symbols:
         return 2
 
