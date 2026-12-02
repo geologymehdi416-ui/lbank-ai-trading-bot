@@ -46,7 +46,7 @@ MAX_LEVERAGE = _env_float("MAX_LEVERAGE", 10.0)
 REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.25)
 
 MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 1.8)
-MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 2.5)
+MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 2.2)
 MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.35)
 MIN_CANDLES = 80
 MIN_AVG_VOL_15M = _env_float("MIN_AVG_VOL_15M", 0.0)
@@ -98,7 +98,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/4.6", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-ict/4.7", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -297,7 +297,6 @@ def coin_volatility_profile(D: Dict[str, Dict[str, Any]], price: float) -> Dict[
     atr15_pct = (D["15m"]["atr"] / price) * 100.0 if price > 0 else 0.0
     vols = D["15m"]["cs"].v[-30:]
     avg_vol = sum(vols) / len(vols) if vols else 0.0
-    # High-volatility alts need slightly wider sweep tolerance and SL buffer
     high_vol = atr15_pct >= 0.85
     return {
         "atr15_pct": atr15_pct,
@@ -447,8 +446,10 @@ def pick_ict_zone(
             return False
         dist_pct = dist(z) / price * 100.0 if price > 0 else 999.0
         if long:
-            return z["bottom"] <= price * 1.002 and dist_pct <= MAX_ENTRY_DIST_PCT
-        return z["top"] >= price * 0.998 and dist_pct <= MAX_ENTRY_DIST_PCT
+            # LONG entry should not chase above current price
+            return z["bottom"] <= price * 1.0005 and dist_pct <= MAX_ENTRY_DIST_PCT
+        # SHORT entry should not sell below current price
+        return z["top"] >= price * 0.9995 and dist_pct <= MAX_ENTRY_DIST_PCT
 
     cands: List[Tuple[int, float, Dict[str, Any]]] = []
     fvgs = [z for z in allz if z["kind"] == "FVG"]
@@ -509,9 +510,9 @@ def ltf_refine_entry(
                 near_zones.sort(key=lambda z: abs(((z["bottom"] + z["top"]) / 2.0) - base_entry))
                 best = near_zones[0]
                 refined_entry = (
-                    best["top"] - 0.25 * (best["top"] - best["bottom"])
+                    min(price, best["top"] - 0.25 * (best["top"] - best["bottom"]))
                     if side == "LONG"
-                    else best["bottom"] + 0.25 * (best["top"] - best["bottom"])
+                    else max(price, best["bottom"] + 0.25 * (best["top"] - best["bottom"]))
                 )
                 buf = prof["sl_buf_atr"] * layer["atr"]
                 micro_lvl = ltf_micro_liquidity(layer, side, refined_entry)
@@ -626,9 +627,10 @@ def _build_targets(
         cands.append(("هدف گام ۳", entry * (1.0 - max(1.9, 3.6 * risk_pct) / 100.0)))
 
     cands.sort(key=lambda x: abs(x[1] - entry))
-    min_step_pct = max(0.25, 0.45 * risk_pct)
+    min_step_pct = max(0.30, 0.50 * risk_pct)
     selected: List[Tuple[str, float, float]] = []
     last_dist = 0.0
+    used_labels = set()
 
     for lbl, lvl in cands:
         ratio = net_rr(lvl)
@@ -637,7 +639,10 @@ def _build_targets(
         dist_pct = abs(lvl - entry) / entry * 100.0
         if dist_pct < last_dist + min_step_pct:
             continue
+        if lbl in used_labels:
+            continue
         selected.append((lbl, lvl, ratio))
+        used_labels.add(lbl)
         last_dist = dist_pct
         if len(selected) == 3:
             break
@@ -661,14 +666,14 @@ def _candidate_side(
         + (1.5 if d15["trend"] == "UP" else -1.5 if d15["trend"] == "DOWN" else 0.0)
     )
     if pd_:
-        if pd_["pos"] < 45:
+        if pd_["pos"] <= 50:
             bull += 1.0
-        elif pd_["pos"] > 55:
+        else:
             bull -= 1.0
 
-    if bull >= 3.0:
+    if bull >= 3.0 and (not pd_ or pd_["pos"] <= 52):
         return "LONG"
-    if bull <= -3.0:
+    if bull <= -3.0 and (not pd_ or pd_["pos"] >= 48):
         return "SHORT"
     return None
 
@@ -743,12 +748,6 @@ def build_balanced_plan(
     if not sweep_obj and not mss_obj:
         return None
 
-    if pd_:
-        if side == "LONG" and pd_["pos"] > 78 and not sweep_obj:
-            return None
-        if side == "SHORT" and pd_["pos"] < 22 and not sweep_obj:
-            return None
-
     A, B, diff = leg["A"], leg["B"], leg["diff"]
     zone = pick_ict_zone([d15, D["5m"]], side, price)
 
@@ -803,6 +802,10 @@ def build_balanced_plan(
 
     dist_pct = (entry - price) / price * 100.0
     if abs(dist_pct) > MAX_ENTRY_DIST_PCT:
+        return None
+    if side == "LONG" and dist_pct > 0.05:
+        return None
+    if side == "SHORT" and dist_pct < -0.05:
         return None
 
     risk_pct = abs(sl - entry) / entry * 100.0
@@ -996,12 +999,13 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]]) 
         if p and block:
             setups.append((p.get("quality_score", 0), block))
     setups.sort(key=lambda x: -x[0])
+    shown_setups = setups[:MAX_SETUPS_IN_REPORT]
 
-    lines.append("ارزهای بررسی‌شده: %d | ستاپ‌های پیشنهادی: %d" % (len(results), len(setups)))
-    if setups:
+    lines.append("ارزهای بررسی‌شده: %d | ستاپ‌های پیشنهادی: %d" % (len(results), len(shown_setups)))
+    if shown_setups:
         lines.append("")
         lines.append("🎯 <b>بهترین نقاط ورود، حد ضرر، تارگت‌ها و تحلیل</b>")
-        for _, block in setups[:MAX_SETUPS_IN_REPORT]:
+        for _, block in shown_setups:
             lines.append("")
             lines.extend(block)
     else:
@@ -1112,7 +1116,6 @@ def main(argv: Optional[List[str]] = None) -> int:
         format="%(asctime)s %(levelname)s %(message)s",
     )
     symbols = [normalize_symbol(s) for s in args.symbols.split(",") if s.strip()]
-    # Preserve order while deduplicating
     symbols = list(dict.fromkeys(symbols))
     if not symbols:
         return 2
