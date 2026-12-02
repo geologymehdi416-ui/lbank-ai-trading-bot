@@ -1,0 +1,81 @@
+{
+  "updated_at": 1796234200,
+  "symbols": {
+    "BTC_USDT": {
+      "symbol": "BTC_USDT",
+      "price": 59535.29,
+      "trends": {
+        "4h": "RANGE",
+        "1h": "RANGE",
+        "15m": "UP"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796234151
+    },
+    "ETH_USDT": {
+      "symbol": "ETH_USDT",
+      "price": 1668.34,
+      "trends": {
+        "4h": "UP",
+        "1h": "RANGE",
+        "15m": "UP"
+      },
+      "has_setup": true,
+      "side": "LONG",
+      "entry": 1668.08,
+      "sl": 1654.18035216,
+      "tp1": 1692.53,
+      "status": "محدوده ورود فعال؛ با تأیید کندل بررسی شود",
+      "sweep_pool": "SSL+EQ",
+      "sweep_tf": "15m",
+      "analysis_fa": "ستاپ لانگ (خرید) (4H صعودی / 1H رنج / 15m صعودی) در ناحیه دیسکانت (پایین)؛ لایه ۱–۲: شکار نقدینگی SSL+EQ (15m) با هدف واکنش در ICT OB+FVG + فیبو | لایه ۳ (5m OB + Sweep لایه۳). لایه ۳: ورود و حد ضرر با لایه ۳ (5m OB + Sweep لایه۳) پالایش شده‌اند. تارگت اول به سمت BSL 15m چیده شده و با تثبیت فراتر از SL (1654.18) باطل می‌شود.",
+      "last_seen_ts": 1796234170
+    },
+    "SOL_USDT": {
+      "symbol": "SOL_USDT",
+      "price": 72.21,
+      "trends": {
+        "4h": "UP",
+        "1h": "RANGE",
+        "15m": "UP"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796234187
+    },
+    "LTC_USDT": {
+      "symbol": "LTC_USDT",
+      "price": 42.67,
+      "trends": {
+        "4h": "DOWN",
+        "1h": "DOWN",
+        "15m": "UP"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796234200
+    }
+  }
+}
