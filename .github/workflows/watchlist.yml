@@ -1,0 +1,44 @@
+name: Watchlist Memory Scanner
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: "ارزهای مورد نظر (با کاما جدا شوند)"
+        required: false
+        default: "BTC_USDT,ETH_USDT,SOL_USDT,LTC_USDT"
+
+permissions:
+  contents: write
+
+jobs:
+  scan-watchlist:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run watchlist memory scanner
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          WATCHLIST_SYMBOLS: ${{ github.event.inputs.symbols || 'BTC_USDT,ETH_USDT,SOL_USDT,LTC_USDT' }}
+        run: |
+          python watchlist_memory_scanner.py --only-changed
+
+      - name: Save memory file
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add watchlist_memory.json
+          if ! git diff --staged --quiet; then
+            git commit -m "chore: update watchlist memory"
+            git push
+          fi
