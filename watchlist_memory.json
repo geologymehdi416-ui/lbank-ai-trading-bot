@@ -1,12 +1,12 @@
 {
-  "updated_at": 1796234200,
+  "updated_at": 1796234897,
   "symbols": {
     "BTC_USDT": {
       "symbol": "BTC_USDT",
-      "price": 59535.29,
+      "price": 59504.93,
       "trends": {
         "4h": "RANGE",
-        "1h": "RANGE",
+        "1h": "DOWN",
         "15m": "UP"
       },
       "has_setup": false,
@@ -18,11 +18,11 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796234151
+      "last_seen_ts": 1796234674
     },
     "ETH_USDT": {
       "symbol": "ETH_USDT",
-      "price": 1668.34,
+      "price": 1666.93,
       "trends": {
         "4h": "UP",
         "1h": "RANGE",
@@ -30,18 +30,18 @@
       },
       "has_setup": true,
       "side": "LONG",
-      "entry": 1668.08,
-      "sl": 1654.18035216,
-      "tp1": 1692.53,
+      "entry": 1666.93,
+      "sl": 1654.26996986,
+      "tp1": 1691.26,
       "status": "محدوده ورود فعال؛ با تأیید کندل بررسی شود",
       "sweep_pool": "SSL+EQ",
       "sweep_tf": "15m",
-      "analysis_fa": "ستاپ لانگ (خرید) (4H صعودی / 1H رنج / 15m صعودی) در ناحیه دیسکانت (پایین)؛ لایه ۱–۲: شکار نقدینگی SSL+EQ (15m) با هدف واکنش در ICT OB+FVG + فیبو | لایه ۳ (5m OB + Sweep لایه۳). لایه ۳: ورود و حد ضرر با لایه ۳ (5m OB + Sweep لایه۳) پالایش شده‌اند. تارگت اول به سمت BSL 15m چیده شده و با تثبیت فراتر از SL (1654.18) باطل می‌شود.",
-      "last_seen_ts": 1796234170
+      "analysis_fa": "ستاپ لانگ (خرید) (4H صعودی / 1H رنج / 15m صعودی) در ناحیه دیسکانت (پایین)؛ لایه ۱–۲: شکار نقدینگی SSL+EQ (15m) با هدف واکنش در ICT OB+FVG + فیبو | لایه ۳ (5m OB + Sweep لایه۳). لایه ۳: ورود و حد ضرر با لایه ۳ (5m OB + Sweep لایه۳) پالایش شده‌اند. تارگت اول به سمت BSL 1H چیده شده و با تثبیت فراتر از SL (1654.27) باطل می‌شود.",
+      "last_seen_ts": 1796234690
     },
     "SOL_USDT": {
       "symbol": "SOL_USDT",
-      "price": 72.21,
+      "price": 72.13,
       "trends": {
         "4h": "UP",
         "1h": "RANGE",
@@ -56,11 +56,11 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796234187
+      "last_seen_ts": 1796234747
     },
     "LTC_USDT": {
       "symbol": "LTC_USDT",
-      "price": 42.67,
+      "price": 42.59,
       "trends": {
         "4h": "DOWN",
         "1h": "DOWN",
@@ -75,7 +75,83 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796234200
+      "last_seen_ts": 1796234772
+    },
+    "HYPE_USDT": {
+      "symbol": "HYPE_USDT",
+      "price": 66.35,
+      "trends": {
+        "4h": "UP",
+        "1h": "DOWN",
+        "15m": "RANGE"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796234803
+    },
+    "XAUT_USDT": {
+      "symbol": "XAUT_USDT",
+      "price": 3647.6,
+      "trends": {
+        "4h": "DOWN",
+        "1h": "DOWN",
+        "15m": "UP"
+      },
+      "has_setup": true,
+      "side": "SHORT",
+      "entry": 3647.6,
+      "sl": 3671.95677207,
+      "tp1": 3602.4,
+      "status": "محدوده ورود فعال؛ با تأیید کندل بررسی شود",
+      "sweep_pool": "BSL",
+      "sweep_tf": "5m",
+      "analysis_fa": "ستاپ شورت (فروش) (4H نزولی / 1H نزولی / 15m صعودی) در ناحیه پریمیوم (بالا)؛ لایه ۱–۲: شکار نقدینگی BSL (5m) با هدف واکنش در ICT OB + فیبو | لایه ۳ (5m OB + Sweep لایه۳). لایه ۳: ورود و حد ضرر با لایه ۳ (5m OB + Sweep لایه۳) پالایش شده‌اند. تارگت اول به سمت SSL 15m چیده شده و با تثبیت فراتر از SL (3671.96) باطل می‌شود.",
+      "last_seen_ts": 1796234848
+    },
+    "PAXG_USDT": {
+      "symbol": "PAXG_USDT",
+      "price": 3647.7,
+      "trends": {
+        "4h": "DOWN",
+        "1h": "RANGE",
+        "15m": "UP"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796234877
+    },
+    "ZEC_USDT": {
+      "symbol": "ZEC_USDT",
+      "price": 786.46,
+      "trends": {
+        "4h": "UP",
+        "1h": "DOWN",
+        "15m": "UP"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796234897
     }
   }
 }
