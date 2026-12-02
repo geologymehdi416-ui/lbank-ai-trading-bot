@@ -1,6 +1,8 @@
 name: Watchlist Memory Scanner
 
 on:
+  push:
+    branches: [ main ]
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
@@ -25,13 +27,25 @@ jobs:
         with:
           python-version: "3.11"
 
+      - name: Install dependencies if present
+        run: |
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+
+      - name: Ensure memory file exists
+        run: |
+          if [ ! -f watchlist_memory.json ]; then
+            echo '{"updated_at": null, "symbols": {}}' > watchlist_memory.json
+          fi
+
       - name: Run watchlist memory scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           WATCHLIST_SYMBOLS: ${{ github.event.inputs.symbols || 'BTC_USDT,ETH_USDT,SOL_USDT,LTC_USDT' }}
         run: |
-          python watchlist_memory_scanner.py --only-changed
+          python watchlist_memory_scanner.py --symbols "$WATCHLIST_SYMBOLS" --only-changed
 
       - name: Save memory file
         run: |
