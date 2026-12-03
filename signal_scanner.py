@@ -98,7 +98,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/4.7", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-ict/4.8", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -256,19 +256,46 @@ def structure_dir(highs: List[Tuple[int, float]], lows: List[Tuple[int, float]])
 
 
 def structure_trend(
-    c: List[float], highs: List[Tuple[int, float]], lows: List[Tuple[int, float]]
+    c: List[float],
+    highs: List[Tuple[int, float]],
+    lows: List[Tuple[int, float]],
+    atr_v: float = 0.0,
 ) -> str:
-    if not highs or not lows:
-        return "RANGE"
-    st = structure_dir(highs, lows)
     last = c[-1]
-    if st == 1:
-        return "RANGE" if last < lows[-1][1] else "UP"
-    if st == -1:
-        return "RANGE" if last > highs[-1][1] else "DOWN"
-    if last > highs[-1][1]:
+    recent_shift = 0.0
+    if len(c) >= 6 and c[-6] > 0:
+        recent_shift = (last - c[-6]) / c[-6]
+
+    # Live breakout / breakdown above or below recent swing levels
+    last_hi = highs[-1][1] if highs else None
+    last_lo = lows[-1][1] if lows else None
+    buf = 0.05 * atr_v if atr_v > 0 else 0.0
+
+    if last_hi is not None and last > last_hi + buf and recent_shift >= -0.002:
         return "UP"
-    if last < lows[-1][1]:
+    if last_lo is not None and last < last_lo - buf and recent_shift <= 0.002:
+        return "DOWN"
+
+    if not highs or not lows:
+        if recent_shift > 0.006:
+            return "UP"
+        if recent_shift < -0.006:
+            return "DOWN"
+        return "RANGE"
+
+    st = structure_dir(highs, lows)
+    if st == 1:
+        if last < last_lo and recent_shift < -0.003:
+            return "DOWN"
+        return "RANGE" if last < last_lo else "UP"
+    if st == -1:
+        if last > last_hi and recent_shift > 0.003:
+            return "UP"
+        return "RANGE" if last > last_hi else "DOWN"
+
+    if recent_shift > 0.005:
+        return "UP"
+    if recent_shift < -0.005:
         return "DOWN"
     return "RANGE"
 
@@ -276,15 +303,16 @@ def structure_trend(
 def build_tf(cs: Candles, name: str) -> Dict[str, Any]:
     c, h, l = cs.c, cs.h, cs.l
     at = atr(h, l, c)
+    cur_atr = max(at[-1], c[-1] * 1e-6)
     n_swing = 3 if name in ("4h", "1h") else 2
     highs, lows = find_swings(h, l, n_swing)
     st = structure_dir(highs, lows)
-    trend = structure_trend(c, highs, lows)
+    trend = structure_trend(c, highs, lows, cur_atr)
     return {
         "name": name,
         "cs": cs,
         "close": c[-1],
-        "atr": max(at[-1], c[-1] * 1e-6),
+        "atr": cur_atr,
         "highs": highs,
         "lows": lows,
         "struct": st,
@@ -577,10 +605,6 @@ def current_session_fa() -> str:
 
 
 def _recent_momentum(D: Dict[str, Dict[str, Any]]) -> float:
-    """
-    Returns positive value for bullish recent candle momentum,
-    negative for bearish momentum.
-    """
     score = 0.0
     for tf_name, weight in (("5m", 1.2), ("15m", 1.5)):
         d = D.get(tf_name)
@@ -684,36 +708,23 @@ def _candidate_side(
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
     mom = _recent_momentum(D)
 
-    if mom >= 2.2:
-        if d4["trend"] == "DOWN" and d1["trend"] == "DOWN":
-            return None
+    if mom >= 1.8:
         return "LONG"
-
-    if mom <= -2.2:
-        if d4["trend"] == "UP" and d1["trend"] == "UP":
-            return None
+    if mom <= -1.8:
         return "SHORT"
-
-    if d4["trend"] == "DOWN" and d1["trend"] == "UP" and d15["trend"] == "UP":
-        return None
-    if d4["trend"] == "UP" and d1["trend"] == "DOWN" and d15["trend"] == "DOWN":
-        return None
 
     bull = (
         (3.0 if d4["trend"] == "UP" else -3.0 if d4["trend"] == "DOWN" else 0.0)
         + (2.5 if d1["trend"] == "UP" else -2.5 if d1["trend"] == "DOWN" else 0.0)
-        + (1.5 if d15["trend"] == "UP" else -1.5 if d15["trend"] == "DOWN" else 0.0)
-        + (0.8 * max(-3.0, min(3.0, mom)))
+        + (2.0 if d15["trend"] == "UP" else -2.0 if d15["trend"] == "DOWN" else 0.0)
+        + (1.0 * max(-3.0, min(3.0, mom)))
     )
     if pd_:
-        if pd_["pos"] <= 50:
-            bull += 1.0
-        else:
-            bull -= 1.0
+        bull += 0.8 if pd_["pos"] <= 50 else -0.8
 
-    if bull >= 3.0 and (not pd_ or pd_["pos"] <= 55):
+    if bull >= 2.0:
         return "LONG"
-    if bull <= -3.0 and (not pd_ or pd_["pos"] >= 45):
+    if bull <= -2.0:
         return "SHORT"
     return None
 
@@ -779,20 +790,12 @@ def build_balanced_plan(
     if not side:
         return None
 
-    mom = _recent_momentum(D)
-    if side == "SHORT" and mom > 1.5:
-        return None
-    if side == "LONG" and mom < -1.5:
-        return None
-
     pen = prof["sweep_pen_atr"]
     buf_atr = prof["sl_buf_atr"]
     sweep_obj = detect_sweep(d15, side, 24, pen) or detect_sweep(D["5m"], side, 24, pen)
     mss_obj = detect_displacement_mss(d15, side, sweep_obj) or detect_displacement_mss(
         D["5m"], side, sweep_obj
     )
-    if not sweep_obj and not mss_obj:
-        return None
 
     A, B, diff = leg["A"], leg["B"], leg["diff"]
     zone = pick_ict_zone([d15, D["5m"]], side, price)
