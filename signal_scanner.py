@@ -4,7 +4,7 @@
 signal_scanner.py
 -----------------
 Analysis-only crypto futures signal scanner (NO order execution).
-Adapts ICT/liquidity/OB/FVG/OTE & 3-layer LTF refinement per active liquid symbol.
+Adapts ICT/liquidity/OB/FVG/OTE & multi-timeframe refinement per active liquid symbol.
 """
 from __future__ import annotations
 
@@ -62,7 +62,6 @@ MAX_SETUPS_IN_REPORT = int(_env_float("MAX_SETUPS_IN_REPORT", 8))
 CAPITAL_USDT = _env_float("ACCOUNT_EQUITY_USDT", 1000.0)
 
 TF_MAP: Dict[str, Tuple[str, int]] = {
-    "1m": ("minute1", 60),
     "5m": ("minute5", 300),
     "15m": ("minute15", 900),
     "1h": ("hour1", 3600),
@@ -98,7 +97,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/4.9", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-ict/5.0", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -516,47 +515,47 @@ def ltf_refine_entry(
     price: float,
     prof: Dict[str, Any],
 ) -> Tuple[float, float, Optional[str]]:
-    ltf_layers: List[Dict[str, Any]] = [D["5m"]]
-    if D.get("1m") and D["5m"]["trend"] == ("UP" if side == "LONG" else "DOWN"):
-        ltf_layers.append(D["1m"])
+    # 1m removed to eliminate low-timeframe noise/false sweeps; refine strictly on 5m
+    layer = D.get("5m")
+    if not layer:
+        return base_entry, base_sl, None
 
-    for layer in ltf_layers:
-        micro_sw = detect_sweep(layer, side, lookback=16, pen_atr=prof["sweep_pen_atr"])
-        zones = _zones_for(layer, side)
-        band = max(abs(base_entry - base_sl) * 1.1, 0.8 * layer["atr"])
+    micro_sw = detect_sweep(layer, side, lookback=16, pen_atr=prof["sweep_pen_atr"])
+    zones = _zones_for(layer, side)
+    band = max(abs(base_entry - base_sl) * 1.1, 0.8 * layer["atr"])
 
-        if zones:
-            near_zones = [
-                z for z in zones
-                if abs(((z["bottom"] + z["top"]) / 2.0) - base_entry) <= band
-                and abs(((z["bottom"] + z["top"]) / 2.0) - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
-            ]
-            if near_zones:
-                near_zones.sort(key=lambda z: abs(((z["bottom"] + z["top"]) / 2.0) - base_entry))
-                best = near_zones[0]
-                refined_entry = (
-                    min(price, best["top"] - 0.25 * (best["top"] - best["bottom"]))
-                    if side == "LONG"
-                    else max(price, best["bottom"] + 0.25 * (best["top"] - best["bottom"]))
-                )
-                buf = prof["sl_buf_atr"] * layer["atr"]
-                micro_lvl = ltf_micro_liquidity(layer, side, refined_entry)
-                if side == "LONG":
-                    anchor_low = min(best["bottom"], micro_sw["extreme"]) if micro_sw else best["bottom"]
-                    if micro_lvl is not None and abs(micro_lvl - anchor_low) <= 1.2 * layer["atr"]:
-                        anchor_low = min(anchor_low, micro_lvl)
-                    cand_sl = min(base_sl, anchor_low - buf)
-                    if cand_sl < refined_entry * (1.0 - MIN_STOP_PCT / 100.0) and price > cand_sl:
-                        sw_note = " + Sweep لایه۳" if micro_sw else ""
-                        return refined_entry, cand_sl, "لایه ۳ (%s %s%s)" % (layer["name"], best["kind"], sw_note)
-                else:
-                    anchor_high = max(best["top"], micro_sw["extreme"]) if micro_sw else best["top"]
-                    if micro_lvl is not None and abs(micro_lvl - anchor_high) <= 1.2 * layer["atr"]:
-                        anchor_high = max(anchor_high, micro_lvl)
-                    cand_sl = max(base_sl, anchor_high + buf)
-                    if cand_sl > refined_entry * (1.0 + MIN_STOP_PCT / 100.0) and price < cand_sl:
-                        sw_note = " + Sweep لایه۳" if micro_sw else ""
-                        return refined_entry, cand_sl, "لایه ۳ (%s %s%s)" % (layer["name"], best["kind"], sw_note)
+    if zones:
+        near_zones = [
+            z for z in zones
+            if abs(((z["bottom"] + z["top"]) / 2.0) - base_entry) <= band
+            and abs(((z["bottom"] + z["top"]) / 2.0) - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
+        ]
+        if near_zones:
+            near_zones.sort(key=lambda z: abs(((z["bottom"] + z["top"]) / 2.0) - base_entry))
+            best = near_zones[0]
+            refined_entry = (
+                min(price, best["top"] - 0.25 * (best["top"] - best["bottom"]))
+                if side == "LONG"
+                else max(price, best["bottom"] + 0.25 * (best["top"] - best["bottom"]))
+            )
+            buf = prof["sl_buf_atr"] * layer["atr"]
+            micro_lvl = ltf_micro_liquidity(layer, side, refined_entry)
+            if side == "LONG":
+                anchor_low = min(best["bottom"], micro_sw["extreme"]) if micro_sw else best["bottom"]
+                if micro_lvl is not None and abs(micro_lvl - anchor_low) <= 1.2 * layer["atr"]:
+                    anchor_low = min(anchor_low, micro_lvl)
+                cand_sl = min(base_sl, anchor_low - buf)
+                if cand_sl < refined_entry * (1.0 - MIN_STOP_PCT / 100.0) and price > cand_sl:
+                    sw_note = " + Sweep لایه۳" if micro_sw else ""
+                    return refined_entry, cand_sl, "لایه ۳ (5m %s%s)" % (best["kind"], sw_note)
+            else:
+                anchor_high = max(best["top"], micro_sw["extreme"]) if micro_sw else best["top"]
+                if micro_lvl is not None and abs(micro_lvl - anchor_high) <= 1.2 * layer["atr"]:
+                    anchor_high = max(anchor_high, micro_lvl)
+                cand_sl = max(base_sl, anchor_high + buf)
+                if cand_sl > refined_entry * (1.0 + MIN_STOP_PCT / 100.0) and price < cand_sl:
+                    sw_note = " + Sweep لایه۳" if micro_sw else ""
+                    return refined_entry, cand_sl, "لایه ۳ (5m %s%s)" % (best["kind"], sw_note)
 
     return base_entry, base_sl, None
 
@@ -605,7 +604,7 @@ def current_session_fa() -> str:
 
 def _recent_momentum(D: Dict[str, Dict[str, Any]]) -> float:
     score = 0.0
-    for tf_name, weight in (("5m", 1.2), ("15m", 1.5)):
+    for tf_name, weight in (("5m", 1.3), ("15m", 1.7)):
         d = D.get(tf_name)
         if not d:
             continue
@@ -700,16 +699,38 @@ def _build_targets(
     return selected
 
 
+def _overview_bias(D: Dict[str, Dict[str, Any]], price: float) -> Tuple[str, str, int]:
+    score = 0
+    for tf, w in (("4h", 2), ("1h", 2), ("15m", 1)):
+        t = D[tf]["trend"]
+        score += w if t == "UP" else -w if t == "DOWN" else 0
+    pd_ = premium_discount(D, price)
+    if pd_:
+        score += 1 if pd_["pos"] < 50 else -1 if pd_["pos"] > 50 else 0
+    bias = "لانگ" if score > 0 else "شورت" if score < 0 else "خنثی"
+    strength = "قوی" if abs(score) >= 3 else "ضعیف" if abs(score) >= 1 else "خنثی"
+    return bias, strength, score
+
+
 def _candidate_side(
     D: Dict[str, Dict[str, Any]],
     pd_: Optional[Dict[str, Any]],
+    price: float = 0.0,
 ) -> Optional[str]:
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
     mom = _recent_momentum(D)
+    bias, _, score = _overview_bias(D, price if price > 0 else d15["close"])
 
-    if mom >= 1.5:
+    # Strong momentum on 5m/15m can lead short-term direction
+    if mom >= 2.0:
         return "LONG"
-    if mom <= -1.5:
+    if mom <= -2.0:
+        return "SHORT"
+
+    # Keep setup aligned with overview bias when clear, otherwise follow weighted trend + momentum
+    if bias == "لانگ" and score >= 2 and mom > -1.2:
+        return "LONG"
+    if bias == "شورت" and score <= -2 and mom < 1.2:
         return "SHORT"
 
     bull = (
@@ -759,12 +780,12 @@ def _build_analysis_note(
     elif mss_obj:
         trig_txt = "لایه ۱–۲: شکست ساختار (MSS) در %s با هدف اصلاح به %s" % (mss_obj["tf"], model_tag)
     else:
-        trig_txt = "لایه ۱–۲: حرکت هم‌جهت ساختار و مومنتوم با ورود روی %s" % model_tag
+        trig_txt = "لایه ۱–۲: حرکت هم‌جهت ساختار و مومنتوم (5m/15m) با ورود روی %s" % model_tag
 
     ltf_txt = (
         " لایه ۳: ورود و حد ضرر با %s پالایش شده‌اند." % ltf_tag
         if ltf_tag
-        else " لایه ۳: از ناحیه اصلی استفاده شده است."
+        else " لایه ۳: از ناحیه اصلی 5m/15m استفاده شده است."
     )
     return (
         "ستاپ %s (%s)%s؛ %s.%s تارگت اول به سمت %s چیده شده و با تثبیت فراتر از SL (%s) باطل می‌شود."
@@ -788,7 +809,7 @@ def build_balanced_plan(
         leg = {"dir": "UP" if price >= (hi_v + lo_v) / 2 else "DOWN", "A": lo_v, "B": hi_v, "diff": diff, "tf": "15m"}
 
     pd_ = premium_discount(D, price)
-    side = _candidate_side(D, pd_)
+    side = _candidate_side(D, pd_, price)
     if not side:
         return None
 
@@ -799,7 +820,6 @@ def build_balanced_plan(
         D["5m"], side, sweep_obj
     )
 
-    A, B, diff = leg["A"], leg["B"], leg["diff"]
     zone = pick_ict_zone([d15, D["5m"]], side, price)
 
     if side == "SHORT":
@@ -880,7 +900,7 @@ def build_balanced_plan(
 
     confluence = bool(sweep_obj and mss_obj)
     if abs(dist_pct) <= 0.15:
-        status = "محدوده ورود فعال؛ با تأیید کندل بررسی شود"
+        status = "محدوده ورود فعال؛ با تأیید کندل 5m/15m بررسی شود"
     elif side == "SHORT":
         status = "منتظر رسیدن قیمت به محدوده شورت (%+.2f%%)" % dist_pct
     else:
@@ -993,16 +1013,8 @@ def coin_view_fa(r: Dict[str, Any]) -> str:
     price = r["price"]
     liq = r["liq"]
     prof = r.get("prof", {})
-    score = 0
-    for tf, w in (("4h", 2), ("1h", 2), ("15m", 1)):
-        t = D[tf]["trend"]
-        score += w if t == "UP" else -w if t == "DOWN" else 0
     pd_ = premium_discount(D, price)
-    if pd_:
-        score += 1 if pd_["pos"] < 50 else -1 if pd_["pos"] > 50 else 0
-
-    bias = "لانگ" if score > 0 else "شورت" if score < 0 else "خنثی"
-    strength = "قوی" if abs(score) >= 3 else "ضعیف" if abs(score) >= 1 else "خنثی"
+    bias, strength, _ = _overview_bias(D, price)
     side = "LONG" if bias == "لانگ" else "SHORT" if bias == "شورت" else None
     sw_obj = (
         (
@@ -1046,7 +1058,7 @@ def coin_view_fa(r: Dict[str, Any]) -> str:
 def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]]) -> str:
     lev = max(1.0, min(MAX_LEVERAGE, TARGET_LEVERAGE))
     lines = [
-        "📊 <b>تحلیل زنده ICT، نقدینگی و فیبوناچی (۳ لایه)</b> — %s" % local_now(),
+        "📊 <b>تحلیل زنده ICT، نقدینگی و فیبوناچی (5m/15m/1H/4H)</b> — %s" % local_now(),
         "%s | اهرم: <b>%.0fx</b> | سقف فاصله ورود: %.1f%%"
         % (current_session_fa(), lev, MAX_ENTRY_DIST_PCT),
     ]
@@ -1085,14 +1097,8 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]]) 
 
 def analyze_symbol(symbol: str) -> Dict[str, Any]:
     C = {tf: fetch_klines(symbol, tf) for tf in ("4h", "1h", "15m", "5m")}
-    try:
-        C["1m"] = fetch_klines(symbol, "1m", size=120)
-    except ScanError:
-        C["1m"] = None
-
     price = fetch_price(symbol) or C["5m"].c[-1]
     D: Dict[str, Any] = {tf: build_tf(C[tf], tf) for tf in ("4h", "1h", "15m", "5m")}
-    D["1m"] = build_tf(C["1m"], "1m") if C.get("1m") else None
 
     last_close = D["5m"]["close"]
     if abs(price - last_close) / last_close > 0.02:
