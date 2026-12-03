@@ -1,157 +1,176 @@
 {
-  "updated_at": 1796282146,
+  "updated_at": 1796283140,
   "symbols": {
     "BTC_USDT": {
       "symbol": "BTC_USDT",
-      "price": 56645.63,
+      "price": 56093.68,
       "trends": {
         "4h": "DOWN",
         "1h": "DOWN",
         "15m": "DOWN"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
+      "has_setup": true,
+      "side": "SHORT",
+      "entry": 56332.6875,
+      "sl": 56762.47005744,
+      "tp1": 55816.94843107,
+      "status": "منتظر رسیدن قیمت به محدوده شورت (+0.43%)",
       "sweep_pool": null,
       "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796282114
+      "analysis_fa": "ستاپ شورت (فروش) (4H نزولی / 1H نزولی / 15m نزولی) در ناحیه دیسکانت (پایین)؛ لایه ۱–۲: شکست ساختار (MSS) در 15m با هدف اصلاح به ICT OB+FVG + فیبو | لایه ۳ (5m FVG). لایه ۳: ورود و حد ضرر با لایه ۳ (5m FVG) پالایش شده‌اند. تارگت اول به سمت هدف گام ۱ چیده شده و با تثبیت فراتر از SL (56762.47) باطل می‌شود.",
+      "last_seen_ts": 1796283085
     },
     "ETH_USDT": {
       "symbol": "ETH_USDT",
-      "price": 1589.29,
+      "price": 1575.99,
       "trends": {
         "4h": "DOWN",
         "1h": "DOWN",
         "15m": "DOWN"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
+      "has_setup": true,
+      "side": "SHORT",
+      "entry": 1579.8675,
+      "sl": 1588.59792,
+      "tp1": 1568.17,
+      "status": "منتظر رسیدن قیمت به محدوده شورت (+0.25%)",
       "sweep_pool": null,
       "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796282118
+      "analysis_fa": "ستاپ شورت (فروش) (4H نزولی / 1H نزولی / 15m نزولی) در ناحیه دیسکانت (پایین)؛ لایه ۱–۲: شکست ساختار (MSS) در 15m با هدف اصلاح به ICT OB+FVG + فیبو | لایه ۳ (5m OB). لایه ۳: ورود و حد ضرر با لایه ۳ (5m OB) پالایش شده‌اند. تارگت اول به سمت کف موج (1.0) چیده شده و با تثبیت فراتر از SL (1588.60) باطل می‌شود.",
+      "last_seen_ts": 1796283091
     },
     "SOL_USDT": {
       "symbol": "SOL_USDT",
-      "price": 67.1,
+      "price": 66.36,
       "trends": {
         "4h": "UP",
         "1h": "DOWN",
         "15m": "DOWN"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
+      "has_setup": true,
+      "side": "SHORT",
+      "entry": 66.7975,
+      "sl": 67.5497982,
+      "tp1": 65.89474215,
+      "status": "منتظر رسیدن قیمت به محدوده شورت (+0.66%)",
       "sweep_pool": null,
       "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796282123
+      "analysis_fa": "ستاپ شورت (فروش) (4H صعودی / 1H نزولی / 15m نزولی) در ناحیه دیسکانت (پایین)؛ لایه ۱–۲: شکست ساختار (MSS) در 15m با هدف اصلاح به ICT OB+FVG + فیبو | لایه ۳ (5m FVG). لایه ۳: ورود و حد ضرر با لایه ۳ (5m FVG) پالایش شده‌اند. تارگت اول به سمت هدف گام ۱ چیده شده و با تثبیت فراتر از SL (67.5498) باطل می‌شود.",
+      "last_seen_ts": 1796283097
     },
     "LTC_USDT": {
       "symbol": "LTC_USDT",
-      "price": 40.38,
+      "price": 40.11,
       "trends": {
         "4h": "DOWN",
         "1h": "DOWN",
         "15m": "DOWN"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
+      "has_setup": true,
+      "side": "SHORT",
+      "entry": 40.2425,
+      "sl": 40.50865356,
+      "tp1": 39.71019288,
+      "status": "منتظر رسیدن قیمت به محدوده شورت (+0.33%)",
       "sweep_pool": null,
       "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796282128
+      "analysis_fa": "ستاپ شورت (فروش) (4H نزولی / 1H نزولی / 15m نزولی) در ناحیه دیسکانت (پایین)؛ لایه ۱–۲: شکست ساختار (MSS) در 15m با هدف اصلاح به ICT OB+FVG + فیبو | لایه ۳ (5m FVG). لایه ۳: ورود و حد ضرر با لایه ۳ (5m FVG) پالایش شده‌اند. تارگت اول به سمت هدف گام ۲ چیده شده و با تثبیت فراتر از SL (40.5087) باطل می‌شود.",
+      "last_seen_ts": 1796283105
     },
     "HYPE_USDT": {
       "symbol": "HYPE_USDT",
-      "price": 61.68,
+      "price": 60.66,
       "trends": {
         "4h": "UP",
         "1h": "DOWN",
         "15m": "DOWN"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
+      "has_setup": true,
+      "side": "SHORT",
+      "entry": 61.395,
+      "sl": 61.97625847,
+      "tp1": 60.69748984,
+      "status": "منتظر رسیدن قیمت به محدوده شورت (+1.21%)",
       "sweep_pool": null,
       "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796282133
+      "analysis_fa": "ستاپ شورت (فروش) (4H صعودی / 1H نزولی / 15m نزولی) در ناحیه دیسکانت (پایین)؛ لایه ۱–۲: شکست ساختار (MSS) در 15m با هدف اصلاح به ICT OB+FVG + فیبو | لایه ۳ (5m OB). لایه ۳: ورود و حد ضرر با لایه ۳ (5m OB) پالایش شده‌اند. تارگت اول به سمت هدف گام ۱ چیده شده و با تثبیت فراتر از SL (61.9763) باطل می‌شود.",
+      "last_seen_ts": 1796283119
     },
     "XAUT_USDT": {
       "symbol": "XAUT_USDT",
-      "price": 3660.2,
+      "price": 3656.0,
       "trends": {
         "4h": "UP",
         "1h": "UP",
-        "15m": "DOWN"
+        "15m": "RANGE"
       },
       "has_setup": true,
       "side": "LONG",
-      "entry": 3654.825,
-      "sl": 3635.62742078,
-      "tp1": 3694.6,
+      "entry": 3656.0,
+      "sl": 3626.752,
+      "tp1": 3691.0976,
       "status": "محدوده ورود فعال؛ با تأیید کندل بررسی شود",
       "sweep_pool": null,
       "sweep_tf": null,
-      "analysis_fa": "ستاپ لانگ (خرید) (4H صعودی / 1H صعودی / 15m نزولی) در ناحیه پریمیوم (بالا)؛ لایه ۱–۲: شکست ساختار (MSS) در 15m با هدف اصلاح به ICT OB+FVG + فیبو | لایه ۳ (5m FVG). لایه ۳: ورود و حد ضرر با لایه ۳ (5m FVG) پالایش شده‌اند. تارگت اول به سمت BSL 1H چیده شده و با تثبیت فراتر از SL (3635.63) باطل می‌شود.",
-      "last_seen_ts": 1796282137
+      "analysis_fa": "ستاپ لانگ (خرید) (4H صعودی / 1H صعودی / 15m رنج) در ناحیه پریمیوم (بالا)؛ لایه ۱–۲: شکست ساختار (MSS) در 15m با هدف اصلاح به ICT OB+FVG + فیبو | لایه ۳ (5m OB). لایه ۳: ورود و حد ضرر با لایه ۳ (5m OB) پالایش شده‌اند. تارگت اول به سمت هدف گام ۱ چیده شده و با تثبیت فراتر از SL (3626.75) باطل می‌شود.",
+      "last_seen_ts": 1796283125
     },
     "PAXG_USDT": {
       "symbol": "PAXG_USDT",
-      "price": 3660.61,
+      "price": 3655.83,
       "trends": {
         "4h": "UP",
         "1h": "UP",
         "15m": "DOWN"
       },
       "has_setup": true,
-      "side": "LONG",
-      "entry": 3656.565,
-      "sl": 3633.66093576,
-      "tp1": 3711.53475417,
+      "side": "SHORT",
+      "entry": 3656.2175,
+      "sl": 3685.07664,
+      "tp1": 3621.586532,
       "status": "محدوده ورود فعال؛ با تأیید کندل بررسی شود",
-      "sweep_pool": "SSL+EQ",
-      "sweep_tf": "5m",
-      "analysis_fa": "ستاپ لانگ (خرید) (4H صعودی / 1H صعودی / 15m نزولی) در ناحیه پریمیوم (بالا)؛ لایه ۱–۲: شکار نقدینگی SSL+EQ (5m) همراه با MSS و Displacement. لایه ۳: ورود و حد ضرر با لایه ۳ (5m OB + Sweep لایه۳) پالایش شده‌اند. تارگت اول به سمت هدف گام ۲ چیده شده و با تثبیت فراتر از SL (3633.66) باطل می‌شود.",
-      "last_seen_ts": 1796282142
+      "sweep_pool": "BSL",
+      "sweep_tf": "15m",
+      "analysis_fa": "ستاپ شورت (فروش) (4H صعودی / 1H صعودی / 15m نزولی) در ناحیه پریمیوم (بالا)؛ لایه ۱–۲: شکار نقدینگی BSL (15m) با هدف واکنش در ICT OB+FVG + فیبو | لایه ۳ (5m OB + Sweep لایه۳). لایه ۳: ورود و حد ضرر با لایه ۳ (5m OB + Sweep لایه۳) پالایش شده‌اند. تارگت اول به سمت هدف گام ۱ چیده شده و با تثبیت فراتر از SL (3685.08) باطل می‌شود.",
+      "last_seen_ts": 1796283132
     },
     "ZEC_USDT": {
       "symbol": "ZEC_USDT",
-      "price": 721.16,
+      "price": 706.47,
       "trends": {
         "4h": "UP",
         "1h": "DOWN",
         "15m": "DOWN"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796282146
+      "has_setup": true,
+      "side": "SHORT",
+      "entry": 718.5525,
+      "sl": 739.453995,
+      "tp1": 693.6832,
+      "status": "منتظر رسیدن قیمت به محدوده شورت (+1.71%)",
+      "sweep_pool": "BSL+EQ",
+      "sweep_tf": "15m",
+      "analysis_fa": "ستاپ شورت (فروش) (4H صعودی / 1H نزولی / 15m نزولی) در ناحیه دیسکانت (پایین)؛ لایه ۱–۲: شکار نقدینگی BSL+EQ (15m) همراه با MSS و Displacement. لایه ۳: ورود و حد ضرر با لایه ۳ (5m FVG) پالایش شده‌اند. تارگت اول به سمت فیبو 1.272 چیده شده و با تثبیت فراتر از SL (739.4540) باطل می‌شود.",
+      "last_seen_ts": 1796283140
+    },
+    "AGT_USDT": {
+      "symbol": "AGT_USDT",
+      "price": 0.02679,
+      "trends": {
+        "4h": "UP",
+        "1h": "UP",
+        "15m": "UP"
+      },
+      "has_setup": true,
+      "side": "LONG",
+      "entry": 0.02679,
+      "sl": 0.0259863,
+      "tp1": 0.02775444,
+      "status": "محدوده ورود فعال؛ با تأیید کندل بررسی شود",
+      "sweep_pool": "SSL",
+      "sweep_tf": "15m",
+      "analysis_fa": "ستاپ لانگ (خرید) (4H صعودی / 1H صعودی / 15m صعودی) در ناحیه پریمیوم (بالا)؛ لایه ۱–۲: شکار نقدینگی SSL (15m) همراه با MSS و Displacement. لایه ۳: ورود و حد ضرر با لایه ۳ (1m FVG + Sweep لایه۳) پالایش شده‌اند. تارگت اول به سمت هدف گام ۱ چیده شده و با تثبیت فراتر از SL (0.02599) باطل می‌شود.",
+      "last_seen_ts": 1796283112
     }
   }
 }
