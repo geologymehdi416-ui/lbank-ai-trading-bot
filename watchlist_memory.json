@@ -1,11 +1,11 @@
 {
-  "updated_at": 1796254695,
+  "updated_at": 1796262047,
   "symbols": {
     "BTC_USDT": {
       "symbol": "BTC_USDT",
-      "price": 58916.4,
+      "price": 59455.57,
       "trends": {
-        "4h": "RANGE",
+        "4h": "DOWN",
         "1h": "DOWN",
         "15m": "DOWN"
       },
@@ -18,13 +18,13 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796254653
+      "last_seen_ts": 1796262015
     },
     "ETH_USDT": {
       "symbol": "ETH_USDT",
-      "price": 1645.57,
+      "price": 1665.64,
       "trends": {
-        "4h": "UP",
+        "4h": "DOWN",
         "1h": "DOWN",
         "15m": "DOWN"
       },
@@ -37,11 +37,11 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796254659
+      "last_seen_ts": 1796262020
     },
     "SOL_USDT": {
       "symbol": "SOL_USDT",
-      "price": 70.69,
+      "price": 71.34,
       "trends": {
         "4h": "UP",
         "1h": "DOWN",
@@ -56,11 +56,11 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796254664
+      "last_seen_ts": 1796262024
     },
     "LTC_USDT": {
       "symbol": "LTC_USDT",
-      "price": 41.68,
+      "price": 41.79,
       "trends": {
         "4h": "DOWN",
         "1h": "DOWN",
@@ -75,11 +75,11 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796254670
+      "last_seen_ts": 1796262029
     },
     "HYPE_USDT": {
       "symbol": "HYPE_USDT",
-      "price": 64.38,
+      "price": 64.21,
       "trends": {
         "4h": "UP",
         "1h": "DOWN",
@@ -94,15 +94,15 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796254676
+      "last_seen_ts": 1796262033
     },
     "XAUT_USDT": {
       "symbol": "XAUT_USDT",
-      "price": 3642.0,
+      "price": 3638.7,
       "trends": {
-        "4h": "RANGE",
+        "4h": "UP",
         "1h": "DOWN",
-        "15m": "DOWN"
+        "15m": "RANGE"
       },
       "has_setup": false,
       "side": null,
@@ -113,30 +113,30 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796254682
+      "last_seen_ts": 1796262038
     },
     "PAXG_USDT": {
       "symbol": "PAXG_USDT",
-      "price": 3642.4,
+      "price": 3636.27,
       "trends": {
         "4h": "DOWN",
-        "1h": "RANGE",
-        "15m": "DOWN"
+        "1h": "DOWN",
+        "15m": "RANGE"
       },
       "has_setup": true,
       "side": "SHORT",
-      "entry": 3653.87,
-      "sl": 3720.06423582,
-      "tp1": 3550.05,
-      "status": "منتظر رسیدن قیمت به محدوده شورت (+0.31%)",
-      "sweep_pool": "BSL",
+      "entry": 3648.42,
+      "sl": 3716.6113065,
+      "tp1": 3530.45,
+      "status": "منتظر رسیدن قیمت به محدوده شورت (+0.33%)",
+      "sweep_pool": "BSL+EQ",
       "sweep_tf": "15m",
-      "analysis_fa": "ستاپ شورت (فروش) (4H نزولی / 1H رنج / 15m نزولی) در ناحیه پریمیوم (بالا)؛ لایه ۱–۲: شکار نقدینگی BSL (15m) همراه با MSS و Displacement. لایه ۳: ورود و حد ضرر با لایه ۳ (5m OB) پالایش شده‌اند. تارگت اول به سمت SSL 1H چیده شده و با تثبیت فراتر از SL (3720.06) باطل می‌شود.",
-      "last_seen_ts": 1796254689
+      "analysis_fa": "ستاپ شورت (فروش) (4H نزولی / 1H نزولی / 15m رنج) در ناحیه پریمیوم (بالا)؛ لایه ۱–۲: شکار نقدینگی BSL+EQ (15m) همراه با MSS و Displacement. لایه ۳: ورود و حد ضرر با لایه ۳ (5m FVG + Sweep لایه۳) پالایش شده‌اند. تارگت اول به سمت SSL 1H چیده شده و با تثبیت فراتر از SL (3716.61) باطل می‌شود.",
+      "last_seen_ts": 1796262042
     },
     "ZEC_USDT": {
       "symbol": "ZEC_USDT",
-      "price": 768.15,
+      "price": 776.29,
       "trends": {
         "4h": "UP",
         "1h": "DOWN",
@@ -151,7 +151,7 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796254695
+      "last_seen_ts": 1796262047
     }
   }
 }
