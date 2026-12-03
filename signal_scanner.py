@@ -97,7 +97,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/5.0", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-ict/5.1", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -515,7 +515,6 @@ def ltf_refine_entry(
     price: float,
     prof: Dict[str, Any],
 ) -> Tuple[float, float, Optional[str]]:
-    # 1m removed to eliminate low-timeframe noise/false sweeps; refine strictly on 5m
     layer = D.get("5m")
     if not layer:
         return base_entry, base_sl, None
@@ -719,18 +718,23 @@ def _candidate_side(
 ) -> Optional[str]:
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
     mom = _recent_momentum(D)
+
+    # Guard against counter-trend setups when all three timeframes align in one direction
+    if d4["trend"] == "UP" and d1["trend"] == "UP" and d15["trend"] == "UP":
+        return "SHORT" if mom <= -2.5 else "LONG"
+    if d4["trend"] == "DOWN" and d1["trend"] == "DOWN" and d15["trend"] == "DOWN":
+        return "LONG" if mom >= 2.5 else "SHORT"
+
     bias, _, score = _overview_bias(D, price if price > 0 else d15["close"])
 
-    # Strong momentum on 5m/15m can lead short-term direction
-    if mom >= 2.0:
+    if mom >= 2.2:
         return "LONG"
-    if mom <= -2.0:
+    if mom <= -2.2:
         return "SHORT"
 
-    # Keep setup aligned with overview bias when clear, otherwise follow weighted trend + momentum
-    if bias == "لانگ" and score >= 2 and mom > -1.2:
+    if bias == "لانگ" and score >= 2 and mom > -1.5:
         return "LONG"
-    if bias == "شورت" and score <= -2 and mom < 1.2:
+    if bias == "شورت" and score <= -2 and mom < 1.5:
         return "SHORT"
 
     bull = (
@@ -801,6 +805,7 @@ def build_balanced_plan(
 
     d15, d1 = D["15m"], D["1h"]
     atr15 = d15["atr"]
+    mom = _recent_momentum(D)
     leg = active_chart_leg(d15) or active_chart_leg(d1) or active_chart_leg(D["4h"])
     if not leg:
         hi_v = max(d15["cs"].h[-20:])
@@ -830,7 +835,9 @@ def build_balanced_plan(
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
             chosen_z = prox_edge if abs(prox_edge - price) < abs(z_mid - price) else z_mid
             if chosen_z >= price * 0.998 and abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-                entry = 0.35 * entry + 0.65 * chosen_z
+                # Stay closer to current market price when bearish momentum is already strong
+                w_zone = 0.35 if mom <= -2.0 else 0.65
+                entry = (1.0 - w_zone) * entry + w_zone * chosen_z
             sl = max(sl, zone["top"] + buf_atr * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
@@ -850,7 +857,8 @@ def build_balanced_plan(
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
             chosen_z = prox_edge if abs(prox_edge - price) < abs(z_mid - price) else z_mid
             if chosen_z <= price * 1.002 and abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-                entry = 0.35 * entry + 0.65 * chosen_z
+                w_zone = 0.35 if mom >= 2.0 else 0.65
+                entry = (1.0 - w_zone) * entry + w_zone * chosen_z
             sl = min(sl, zone["bottom"] - buf_atr * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
