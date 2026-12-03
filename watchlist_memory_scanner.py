@@ -91,20 +91,55 @@ def _candle_momentum(D: Dict[str, Any]) -> float:
     return score
 
 
+def _describe_action_status(side: str, price: float, entry: float) -> str:
+    if price <= 0 or entry <= 0:
+        return "نیاز به بررسی دستی روی چارت"
+    diff_pct = (entry - price) / price * 100.0
+    if abs(diff_pct) <= 0.15:
+        return (
+            "قیمت در محدوده ورود شورت است؛ با کندل نزولی تایید روی 5m/15m بررسی شود"
+            if side == "SHORT"
+            else "قیمت در محدوده ورود لانگ است؛ با کندل صعودی تایید روی 5m/15m بررسی شود"
+        )
+    if side == "SHORT":
+        if diff_pct > 0:
+            return (
+                f"قیمت {diff_pct:.2f}% پایین‌تر از ورود شورت ({fmt_price(entry)}) است؛ "
+                f"منتظر پول‌بک رو به بالا به این محدوده و تایید برگشت نزولی بمانید"
+            )
+        return (
+            f"قیمت {abs(diff_pct):.2f}% از ورود شورت ({fmt_price(entry)}) عبور کرده؛ "
+            f"در صورت بازگشت مجدد با ضعف صعودی بررسی شود"
+        )
+    else:
+        if diff_pct < 0:
+            return (
+                f"قیمت {abs(diff_pct):.2f}% بالاتر از ورود لانگ ({fmt_price(entry)}) است؛ "
+                f"منتظر اصلاح رو به پایین به این محدوده و تایید حمایت بمانید"
+            )
+        return (
+            f"قیمت {diff_pct:.2f}% زیر ورود لانگ ({fmt_price(entry)}) است؛ "
+            f"در صورت بازگشت بالای سطح با تایید کندلی بررسی شود"
+        )
+
+
 def _build_trader_analysis(
     desired_side: str,
     t4: str,
     t1: str,
     t15: str,
     mom: float,
+    price: float,
+    entry: float,
+    sl: float,
+    tp1: float,
     pd_: Optional[Dict[str, Any]],
     sweep_obj: Optional[Dict[str, Any]],
     mss_obj: Optional[Dict[str, Any]],
     zone: Optional[Dict[str, Any]],
-    sl: float,
     rr1: float,
 ) -> str:
-    dir_fa = "لانگ" if desired_side == "LONG" else "شورت"
+    dir_fa = "لانگ (خرید)" if desired_side == "LONG" else "شورت (فروش)"
     htf_align = (
         "هم‌راستا با روند کلان"
         if (desired_side == "LONG" and t4 == "UP" and t1 == "UP")
@@ -124,30 +159,36 @@ def _build_trader_analysis(
     )
 
     parts: List[str] = [
-        f"سناریو {dir_fa} ({htf_align}) | مومنتوم 5m/15m: {mom_txt} ({mom:+.2f})."
+        f"ستاپ {dir_fa} ({htf_align}) | مومنتوم 5m/15m: {mom_txt} ({mom:+.2f})."
     ]
 
     if sweep_obj and mss_obj:
         parts.append(
-            f"تاییدیه: سوئیپ {sweep_obj['pool_type']} ({sweep_obj['tf']}) + شکست ساختار (MSS) و حرکت پرقدرت."
+            f"ساختار: سوئیپ نقدینگی {sweep_obj['pool_type']} در {sweep_obj['tf']} همراه با شکست ساختار (MSS) و حرکت پرقدرت."
         )
     elif sweep_obj:
         parts.append(
-            f"تاییدیه: شکار نقدینگی {sweep_obj['pool_type']} در {sweep_obj['tf']} و واکنش به سطح کلیدی."
+            f"ساختار: شکار نقدینگی {sweep_obj['pool_type']} در {sweep_obj['tf']} و واکنش به سطح کلیدی."
         )
     elif mss_obj:
-        parts.append(f"تاییدیه: شکست ساختار کوتاه‌مدت (MSS) در {mss_obj['tf']}.")
+        parts.append(f"ساختار: شکست ساختار کوتاه‌مدت (MSS) در {mss_obj['tf']}.")
     else:
-        parts.append("تاییدیه: حرکت هم‌جهت روند و قدرت کندل‌های 5m/15m.")
+        parts.append("ساختار: حرکت هم‌جهت با روند و فشار کندل‌های اخیر 5m/15m.")
 
     if zone:
-        parts.append(f"محدوده ورود: {zone['kind']} ({zone['tf']}).")
+        parts.append(f"ناحیه کلیدی: {zone['kind']} ({zone['tf']}).")
     if pd_:
-        parts.append(f"موقعیت قیمت: {pd_['zone']} ({pd_['pos']:.0f}%).")
+        parts.append(f"موقعیت فعلی در موج: {pd_['zone']} ({pd_['pos']:.0f}%).")
 
     parts.append(
-        f"حد ضرر پشت محدوده ابطال در {fmt_price(sl)} | RR خالص TP1: {rr1:.2f}."
+        f"پلن معامله: ورود {fmt_price(entry)}، حد ضرر {fmt_price(sl)} و تارگت اول {fmt_price(tp1)} (RR خالص {rr1:.2f})."
     )
+    invalidation_txt = (
+        f"با تثبیت قیمت بالای {fmt_price(sl)} سناریوی شورت باطل می‌شود."
+        if desired_side == "SHORT"
+        else f"با تثبیت قیمت زیر {fmt_price(sl)} سناریوی لانگ باطل می‌شود."
+    )
+    parts.append(invalidation_txt)
     return " ".join(parts)
 
 
@@ -213,30 +254,24 @@ def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         entry = float(plan["entry"])
         sl = float(plan["sl"])
         tp1 = float(plan["tp1"])
-        dist_pct = (entry - price) / price * 100.0 if price > 0 else 0.0
         risk_pct = abs(sl - entry) / entry * 100.0 if entry > 0 else 0.5
         cost = 2.0 * FEE_PCT
         rr1 = max(0.5, (abs(tp1 - entry) / entry * 100.0 - cost) / max(0.1, risk_pct + cost))
-        status = (
-            "ورود فعال؛ با تایید کندل 5m/15m بررسی شود"
-            if abs(dist_pct) <= 0.15
-            else (
-                f"منتظر رسیدن قیمت به محدوده شورت ({dist_pct:+.2f}%)"
-                if desired_side == "SHORT"
-                else f"منتظر رسیدن قیمت به محدوده لانگ ({dist_pct:+.2f}%)"
-            )
-        )
+        status = _describe_action_status(desired_side, price, entry)
         analysis_fa = _build_trader_analysis(
             desired_side,
             t4,
             t1,
             t15,
             mom,
+            price,
+            entry,
+            sl,
+            tp1,
             pd_,
             sweep_obj or plan.get("sweep"),
             mss_obj or plan.get("mss"),
             zone,
-            sl,
             rr1,
         )
         return {
@@ -278,20 +313,11 @@ def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         sl = entry * (1.0 - risk_pct / 100.0)
         tp1 = entry * (1.0 + max(0.95, 1.75 * risk_pct) / 100.0)
 
-    dist_pct = (entry - price) / price * 100.0 if price > 0 else 0.0
     cost = 2.0 * FEE_PCT
     rr1 = max(0.5, (abs(tp1 - entry) / entry * 100.0 - cost) / max(0.1, risk_pct + cost))
-    status = (
-        "ورود فعال؛ با تایید کندل 5m/15m بررسی شود"
-        if abs(dist_pct) <= 0.15
-        else (
-            f"منتظر رسیدن قیمت به محدوده شورت ({dist_pct:+.2f}%)"
-            if desired_side == "SHORT"
-            else f"منتظر رسیدن قیمت به محدوده لانگ ({dist_pct:+.2f}%)"
-        )
-    )
+    status = _describe_action_status(desired_side, price, entry)
     analysis_fa = _build_trader_analysis(
-        desired_side, t4, t1, t15, mom, pd_, sweep_obj, mss_obj, zone, sl, rr1
+        desired_side, t4, t1, t15, mom, price, entry, sl, tp1, pd_, sweep_obj, mss_obj, zone, rr1
     )
     return {
         "side": desired_side,
@@ -362,7 +388,7 @@ def _diff_with_memory(
                 f"حد ضرر: {fmt_price(float(prev['sl']))} → {fmt_price(float(curr['sl']))}"
             )
         if prev.get("status") != curr.get("status"):
-            changes.append(f"وضعیت: {prev.get('status')} → {curr.get('status')}")
+            changes.append(f"تغییر شرط اقدام: {prev.get('status')} → {curr.get('status')}")
 
     prev_sw = (prev.get("sweep_pool"), prev.get("sweep_tf"))
     curr_sw = (curr.get("sweep_pool"), curr.get("sweep_tf"))
@@ -412,11 +438,11 @@ def format_memory_report(
                 f"SL: <code>{fmt_price(float(curr['sl']))}</code> | "
                 f"TP1: <code>{fmt_price(float(curr['tp1']))}</code>"
             )
-            lines.append(f"• اقدام و وضعیت: {html.escape(str(curr['status']))}")
+            lines.append(f"• شرط ورود و اقدام: {html.escape(str(curr['status']))}")
             lines.append(f"• تحلیل تریدر: {html.escape(str(curr['analysis_fa']))}")
         else:
             lines.append("• جهت و سطوح: بدون ستاپ قطعی (عدم هم‌راستایی کافی تایم‌فریم و مومنتوم)")
-            lines.append("• اقدام و وضعیت: صبر برای شفاف شدن حرکت و تایید کندل")
+            lines.append("• شرط ورود و اقدام: صبر برای شفاف شدن حرکت و تایید کندل در 5m/15m")
 
     return "\n".join(lines)
 
