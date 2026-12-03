@@ -3,9 +3,9 @@
 """
 watchlist_memory_scanner.py
 ---------------------------
-Stateful watchlist analyzer with persistent JSON memory.
-Tracks selected symbols, remembers previous setups/levels,
-and delivers clear, trader-grade analysis with changes and invalidations.
+Trader-grade stateful watchlist scanner with persistent JSON memory.
+Avoids forced/low-quality setups, prioritizes real trend & momentum alignment,
+and delivers clear, actionable analysis with invalidations.
 """
 from __future__ import annotations
 
@@ -15,6 +15,9 @@ import json
 import os
 import sys
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from typing import Any, Dict, List, Optional
 
 from signal_scanner import (
@@ -22,10 +25,15 @@ from signal_scanner import (
     MAX_ENTRY_DIST_PCT,
     MAX_STOP_PCT,
     MIN_STOP_PCT,
+    Candles,
     analyze_symbol,
+    atr,
+    build_tf,
+    coin_volatility_profile,
     detect_displacement_mss,
     detect_sweep,
     fmt_price,
+    ict_liquidity_pools,
     local_now,
     normalize_symbol,
     pick_ict_zone,
@@ -41,6 +49,14 @@ DEFAULT_WATCHLIST = os.getenv(
     "WATCHLIST_SYMBOLS",
     "BTC_USDT,ETH_USDT,SOL_USDT,LTC_USDT,AGT_USDT,HYPE_USDT,XAUT_USDT,PAXG_USDT,ZEC_USDT",
 )
+LBANK_FUTURES_BASE = os.getenv("LBANK_FUTURES_BASE_URL", "https://fapi.lbkex.com").rstrip("/")
+
+FUTURES_TF_MAP = {
+    "5m": ("5m", 300),
+    "15m": ("15m", 900),
+    "1h": ("1h", 3600),
+    "4h": ("4h", 14400),
+}
 
 
 def load_memory(path: str) -> Dict[str, Any]:
@@ -63,13 +79,95 @@ def save_memory(path: str, memory: Dict[str, Any]) -> None:
     os.replace(tmp_path, path)
 
 
+def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Candles]:
+    interval, sec = FUTURES_TF_MAP[tf]
+    contract = symbol.replace("_", "").lower()
+    urls = [
+        f"{LBANK_FUTURES_BASE}/fapi/v1/klines?symbol={urllib.parse.quote(contract)}&interval={interval}&limit={size}",
+        f"{LBANK_FUTURES_BASE}/fapi/v1/kline?symbol={urllib.parse.quote(contract)}&type={interval}&size={size}",
+    ]
+    for url in urls:
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.0"})
+            with urllib.request.urlopen(req, timeout=8.0) as resp:
+                payload = json.loads(resp.read().decode("utf-8", "replace"))
+            rows_raw = payload.get("data") if isinstance(payload, dict) else payload
+            if not isinstance(rows_raw, list) or not rows_raw:
+                continue
+            parsed: Dict[int, tuple] = {}
+            for r in rows_raw:
+                if not isinstance(r, (list, tuple)) or len(r) < 6:
+                    continue
+                ts = int(float(r[0]))
+                if ts > 10**11:
+                    ts //= 1000
+                o, h, l, c, v = (float(x) for x in r[1:6])
+                if min(o, h, l, c) <= 0 or h < l or v < 0:
+                    continue
+                parsed[ts] = (ts, o, h, l, c, v)
+            rows = [parsed[k] for k in sorted(parsed)]
+            if rows and rows[-1][0] + sec > time.time():
+                rows.pop()
+            if len(rows) >= 80:
+                return Candles(rows)
+        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+            continue
+    return None
+
+
+def _analyze_with_futures_preference(symbol: str) -> Dict[str, Any]:
+    """
+    Tries LBank futures klines first for closer chart parity, falling back seamlessly
+    to analyze_symbol (LBank spot + scanner engine) if futures endpoints are unavailable.
+    """
+    f_candles: Dict[str, Optional[Candles]] = {
+        tf: _fetch_futures_klines(symbol, tf) for tf in ("4h", "1h", "15m", "5m")
+    }
+    base_raw = analyze_symbol(symbol)
+    if not all(f_candles.values()):
+        base_raw["source"] = "اسکنر پایه (LBank)"
+        return base_raw
+
+    D = {tf: build_tf(f_candles[tf], tf) for tf in ("4h", "1h", "15m", "5m") if f_candles[tf]}
+    price = float(D["5m"]["close"])
+    prof = coin_volatility_profile(D, price)
+    liq = ict_liquidity_pools(D["15m"], price)
+    return {
+        "symbol": symbol,
+        "price": price,
+        "D": D,
+        "plan": base_raw.get("plan"),
+        "liq": liq,
+        "prof": prof,
+        "source": "فیوچرز LBank",
+    }
+
+
+def _ema_slope_bias(closes: List[float], fast: int = 12, slow: int = 34) -> float:
+    if len(closes) < slow + 3:
+        return 0.0
+
+    def ema(vals: List[float], period: int) -> List[float]:
+        k = 2.0 / (period + 1.0)
+        out = [vals[0]]
+        for x in vals[1:]:
+            out.append(x * k + out[-1] * (1.0 - k))
+        return out
+
+    e_fast = ema(closes, fast)
+    e_slow = ema(closes, slow)
+    spread_now = (e_fast[-1] - e_slow[-1]) / max(closes[-1], 1e-12) * 100.0
+    spread_prev = (e_fast[-4] - e_slow[-4]) / max(closes[-4], 1e-12) * 100.0
+    slope = spread_now - spread_prev
+    return max(-2.5, min(2.5, spread_now * 1.5 + slope * 4.0))
+
+
 def _candle_momentum(D: Dict[str, Any]) -> float:
     """
-    Measures real candle strength and short-term price shift on 5m and 15m
-    (ignoring 1m noise).
+    Combines 5m/15m candle strength/close-position with EMA trend structure.
     """
     score = 0.0
-    for tf_name, weight in (("5m", 1.3), ("15m", 1.7)):
+    for tf_name, weight in (("5m", 1.2), ("15m", 1.8)):
         d = D.get(tf_name)
         if not d:
             continue
@@ -88,6 +186,7 @@ def _candle_momentum(D: Dict[str, Any]) -> float:
 
         shift_pct = ((cs.c[-1] - cs.c[-6]) / max(cs.c[-6], 1e-12)) * 100.0
         score += weight * max(-2.2, min(2.2, shift_pct * 1.6))
+        score += 0.6 * _ema_slope_bias(cs.c)
     return score
 
 
@@ -105,21 +204,21 @@ def _describe_action_status(side: str, price: float, entry: float) -> str:
         if diff_pct > 0:
             return (
                 f"قیمت {diff_pct:.2f}% پایین‌تر از ورود شورت ({fmt_price(entry)}) است؛ "
-                f"منتظر پول‌بک رو به بالا به این محدوده و تایید برگشت نزولی بمانید"
+                f"فقط در صورت پول‌بک رو به بالا به این محدوده و ردّ قیمت با کندل نزولی بررسی شود"
             )
         return (
-            f"قیمت {abs(diff_pct):.2f}% از ورود شورت ({fmt_price(entry)}) عبور کرده؛ "
-            f"در صورت بازگشت مجدد با ضعف صعودی بررسی شود"
+            f"قیمت {abs(diff_pct):.2f}% پایین‌تر از نقطه ورود اولیه ({fmt_price(entry)}) حرکت کرده؛ "
+            f"بدون پول‌بک مجدد، دنبال ورود شورتِ جاافتاده نباشید"
         )
     else:
         if diff_pct < 0:
             return (
                 f"قیمت {abs(diff_pct):.2f}% بالاتر از ورود لانگ ({fmt_price(entry)}) است؛ "
-                f"منتظر اصلاح رو به پایین به این محدوده و تایید حمایت بمانید"
+                f"فقط در صورت اصلاح رو به پایین به این محدوده و تایید حمایت بررسی شود"
             )
         return (
-            f"قیمت {diff_pct:.2f}% زیر ورود لانگ ({fmt_price(entry)}) است؛ "
-            f"در صورت بازگشت بالای سطح با تایید کندلی بررسی شود"
+            f"قیمت {diff_pct:.2f}% زیر نقطه ورود اولیه ({fmt_price(entry)}) است؛ "
+            f"تا بازگشت بالای سطح و تایید کندلی صبر کنید"
         )
 
 
@@ -144,18 +243,18 @@ def _build_trader_analysis(
         "هم‌راستا با روند کلان"
         if (desired_side == "LONG" and t4 == "UP" and t1 == "UP")
         or (desired_side == "SHORT" and t4 == "DOWN" and t1 == "DOWN")
-        else "اصلاحی در دل روند ترکیبی"
+        else "اصلاحی در دل ساختار ترکیبی"
     )
     mom_txt = (
         "صعودی قوی"
-        if mom >= 1.5
+        if mom >= 1.8
         else "صعودی ملایم"
-        if mom > 0.3
+        if mom > 0.4
         else "نزولی قوی"
-        if mom <= -1.5
+        if mom <= -1.8
         else "نزولی ملایم"
-        if mom < -0.3
-        else "متعادل"
+        if mom < -0.4
+        else "خنثی/نوسانی"
     )
 
     parts: List[str] = [
@@ -173,7 +272,7 @@ def _build_trader_analysis(
     elif mss_obj:
         parts.append(f"ساختار: شکست ساختار کوتاه‌مدت (MSS) در {mss_obj['tf']}.")
     else:
-        parts.append("ساختار: حرکت هم‌جهت با روند و فشار کندل‌های اخیر 5m/15m.")
+        parts.append("ساختار: حرکت هم‌جهت ساختار و فشار کندل‌های 5m/15m.")
 
     if zone:
         parts.append(f"ناحیه کلیدی: {zone['kind']} ({zone['tf']}).")
@@ -181,7 +280,7 @@ def _build_trader_analysis(
         parts.append(f"موقعیت فعلی در موج: {pd_['zone']} ({pd_['pos']:.0f}%).")
 
     parts.append(
-        f"پلن معامله: ورود {fmt_price(entry)}، حد ضرر {fmt_price(sl)} و تارگت اول {fmt_price(tp1)} (RR خالص {rr1:.2f})."
+        f"پلن: ورود {fmt_price(entry)}، حد ضرر {fmt_price(sl)} و تارگت اول {fmt_price(tp1)} (RR خالص {rr1:.2f})."
     )
     invalidation_txt = (
         f"با تثبیت قیمت بالای {fmt_price(sl)} سناریوی شورت باطل می‌شود."
@@ -192,9 +291,15 @@ def _build_trader_analysis(
     return " ".join(parts)
 
 
-def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    Disciplined trader filter: only returns a setup when direction, momentum,
+    and structure make sense together; otherwise returns None instead of forcing a trade.
+    """
     D = raw["D"]
     price = float(raw["price"])
+    if price <= 0:
+        return None
     prof = raw.get("prof", {})
     plan = raw.get("plan")
 
@@ -204,24 +309,24 @@ def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     mom = _candle_momentum(D)
     pd_ = premium_discount(D, price)
 
-    pen = float(prof.get("sweep_pen_atr", 0.05))
-    buf_atr = float(prof.get("sl_buf_atr", 0.35))
+    pen = float(prof.get("sweep_pen_atr", 0.06))
+    buf_atr = float(prof.get("sl_buf_atr", 0.40))
     atr15 = max(float(D["15m"]["atr"]), price * 1e-4)
 
     desired_side: Optional[str] = None
     if t4 == "DOWN" and t1 == "DOWN":
         sw_long = detect_sweep(D["15m"], "LONG", 24, pen) or detect_sweep(D["5m"], "LONG", 24, pen)
-        if t15 == "UP" and mom >= 2.2 and sw_long:
+        if t15 == "UP" and mom >= 2.5 and sw_long:
             desired_side = "LONG"
-        elif mom <= 1.2:
+        elif mom <= 0.8:
             desired_side = "SHORT"
         else:
             desired_side = None
     elif t4 == "UP" and t1 == "UP":
         sw_short = detect_sweep(D["15m"], "SHORT", 24, pen) or detect_sweep(D["5m"], "SHORT", 24, pen)
-        if t15 == "DOWN" and mom <= -2.2 and sw_short:
+        if t15 == "DOWN" and mom <= -2.5 and sw_short:
             desired_side = "SHORT"
-        elif mom >= -1.2:
+        elif mom >= -0.8:
             desired_side = "LONG"
         else:
             desired_side = None
@@ -230,11 +335,11 @@ def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             (1.5 if t4 == "UP" else -1.5 if t4 == "DOWN" else 0.0)
             + (1.5 if t1 == "UP" else -1.5 if t1 == "DOWN" else 0.0)
             + (1.2 if t15 == "UP" else -1.2 if t15 == "DOWN" else 0.0)
-            + (0.9 * max(-3.0, min(3.0, mom)))
+            + (1.0 * max(-3.0, min(3.0, mom)))
         )
-        if score >= 1.6:
+        if score >= 2.0:
             desired_side = "LONG"
-        elif score <= -1.6:
+        elif score <= -2.0:
             desired_side = "SHORT"
         else:
             desired_side = None
@@ -250,68 +355,76 @@ def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     )
     zone = pick_ict_zone([D["15m"], D["5m"]], desired_side, price)
 
+    # Require at least one structural/liquidity/zone clue or strong momentum
+    if not (sweep_obj or mss_obj or zone or abs(mom) >= 2.2):
+        return None
+
     if plan and plan.get("side") == desired_side:
         entry = float(plan["entry"])
         sl = float(plan["sl"])
         tp1 = float(plan["tp1"])
-        risk_pct = abs(sl - entry) / entry * 100.0 if entry > 0 else 0.5
-        cost = 2.0 * FEE_PCT
-        rr1 = max(0.5, (abs(tp1 - entry) / entry * 100.0 - cost) / max(0.1, risk_pct + cost))
-        status = _describe_action_status(desired_side, price, entry)
-        analysis_fa = _build_trader_analysis(
-            desired_side,
-            t4,
-            t1,
-            t15,
-            mom,
-            price,
-            entry,
-            sl,
-            tp1,
-            pd_,
-            sweep_obj or plan.get("sweep"),
-            mss_obj or plan.get("mss"),
-            zone,
-            rr1,
-        )
-        return {
-            **plan,
-            "side": desired_side,
-            "entry": entry,
-            "sl": sl,
-            "tp1": tp1,
-            "status": status,
-            "sweep": sweep_obj or plan.get("sweep"),
-            "mss": mss_obj or plan.get("mss"),
-            "analysis_fa": analysis_fa,
-        }
+        if abs(entry - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
+            risk_pct = max(MIN_STOP_PCT, min(MAX_STOP_PCT, abs(sl - entry) / entry * 100.0))
+            cost = 2.0 * FEE_PCT
+            rr1 = max(0.5, (abs(tp1 - entry) / entry * 100.0 - cost) / max(0.1, risk_pct + cost))
+            status = _describe_action_status(desired_side, price, entry)
+            analysis_fa = _build_trader_analysis(
+                desired_side,
+                t4,
+                t1,
+                t15,
+                mom,
+                price,
+                entry,
+                sl,
+                tp1,
+                pd_,
+                sweep_obj or plan.get("sweep"),
+                mss_obj or plan.get("mss"),
+                zone,
+                rr1,
+            )
+            return {
+                **plan,
+                "side": desired_side,
+                "entry": entry,
+                "sl": sl,
+                "tp1": tp1,
+                "status": status,
+                "sweep": sweep_obj or plan.get("sweep"),
+                "mss": mss_obj or plan.get("mss"),
+                "analysis_fa": analysis_fa,
+            }
 
     if desired_side == "SHORT":
         entry = price
         if zone:
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
             if z_mid >= price * 0.998 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-                entry = 0.35 * price + 0.65 * z_mid
-        sl = max(entry * (1.0 + max(MIN_STOP_PCT, 0.85) / 100.0), entry + (0.95 + buf_atr) * atr15)
+                # Blend closer to current price when momentum is already strongly bearish
+                w_zone = 0.45 if mom <= -2.5 else 0.65
+                entry = (1.0 - w_zone) * price + w_zone * z_mid
+        sl = max(entry * (1.0 + max(MIN_STOP_PCT, 0.85) / 100.0), entry + (1.0 + buf_atr) * atr15)
         if sweep_obj and sweep_obj["extreme"] > entry:
             sl = max(sl, sweep_obj["extreme"] + 0.30 * atr15)
         sl = min(sl, entry * (1.0 + MAX_STOP_PCT / 100.0))
         risk_pct = max(MIN_STOP_PCT, abs(sl - entry) / entry * 100.0)
         sl = entry * (1.0 + risk_pct / 100.0)
-        tp1 = entry * (1.0 - max(0.95, 1.75 * risk_pct) / 100.0)
+        tp1 = entry * (1.0 - max(1.0, 1.8 * risk_pct) / 100.0)
     else:
         entry = price
         if zone:
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
             if z_mid <= price * 1.002 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-                entry = 0.35 * price + 0.65 * z_mid
-        sl = min(entry * (1.0 - max(MIN_STOP_PCT, 0.85) / 100.0), entry - (0.95 + buf_atr) * atr15)
+                w_zone = 0.45 if mom >= 2.5 else 0.65
+                entry = (1.0 - w_zone) * price + w_zone * z_mid
+        sl = min(entry * (1.0 - max(MIN_STOP_PCT, 0.85) / 100.0), entry - (1.0 + buf_atr) * atr15)
         if sweep_obj and sweep_obj["extreme"] < entry:
             sl = min(sl, sweep_obj["extreme"] - 0.30 * atr15)
         sl = max(sl, entry * (1.0 - MAX_STOP_PCT / 100.0))
         risk_pct = max(MIN_STOP_PCT, abs(sl - entry) / entry * 100.0)
         sl = entry * (1.0 - risk_pct / 100.0)
-        tp1 = entry * (1.0 + max(0.95, 1.75 * risk_pct) / 100.0)
+        tp1 = entry * (1.0 + max(1.0, 1.8 * risk_pct) / 100.0)
 
     cost = 2.0 * FEE_PCT
     rr1 = max(0.5, (abs(tp1 - entry) / entry * 100.0 - cost) / max(0.1, risk_pct + cost))
@@ -333,11 +446,12 @@ def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def _compact_snapshot(r: Dict[str, Any]) -> Dict[str, Any]:
     D = r["D"]
-    plan = _reconcile_plan_direction(r) or {}
+    plan = _evaluate_setup(r) or {}
     sweep = plan.get("sweep") or {}
     return {
         "symbol": r["symbol"],
         "price": round(float(r["price"]), 8),
+        "source": r.get("source", "LBank"),
         "trends": {
             "4h": D["4h"]["trend"],
             "1h": D["1h"]["trend"],
@@ -373,7 +487,7 @@ def _diff_with_memory(
         )
 
     if prev.get("has_setup") and not curr.get("has_setup"):
-        changes.append("ستاپ قبلی لغو یا نامشخص شد (انتظار شفافیت)")
+        changes.append("ستاپ قبلی لغو شد (شرایط فعلاً نامشخص یا غیرهم‌راستا)")
     elif not prev.get("has_setup") and curr.get("has_setup"):
         changes.append(f"ستاپ جدید {curr.get('side')} شکل گرفت")
     elif prev.get("has_setup") and curr.get("has_setup"):
@@ -388,7 +502,7 @@ def _diff_with_memory(
                 f"حد ضرر: {fmt_price(float(prev['sl']))} → {fmt_price(float(curr['sl']))}"
             )
         if prev.get("status") != curr.get("status"):
-            changes.append(f"تغییر شرط اقدام: {prev.get('status')} → {curr.get('status')}")
+            changes.append(f"وضعیت اقدام: {prev.get('status')} → {curr.get('status')}")
 
     prev_sw = (prev.get("sweep_pool"), prev.get("sweep_tf"))
     curr_sw = (curr.get("sweep_pool"), curr.get("sweep_tf"))
@@ -406,7 +520,7 @@ def format_memory_report(
     active_count = sum(1 for x in items if x["curr"].get("has_setup"))
     lines: List[str] = [
         f"🧠 <b>گزارش تریدری حافظه‌دار واچ‌لیست (5m/15m/1H/4H)</b> — {local_now()}",
-        f"تحت نظر: <b>{len(items)}</b> | ستاپ فعال: <b>{active_count}</b> | نمایش‌داده‌شده: <b>{len(shown)}</b>",
+        f"تحت نظر: <b>{len(items)}</b> | ستاپ تاییدشده: <b>{active_count}</b> | نمایش‌داده‌شده: <b>{len(shown)}</b>",
     ]
 
     if not shown:
@@ -441,8 +555,8 @@ def format_memory_report(
             lines.append(f"• شرط ورود و اقدام: {html.escape(str(curr['status']))}")
             lines.append(f"• تحلیل تریدر: {html.escape(str(curr['analysis_fa']))}")
         else:
-            lines.append("• جهت و سطوح: بدون ستاپ قطعی (عدم هم‌راستایی کافی تایم‌فریم و مومنتوم)")
-            lines.append("• شرط ورود و اقدام: صبر برای شفاف شدن حرکت و تایید کندل در 5m/15m")
+            lines.append("• جهت و سطوح: بدون ستاپ (بازار در وضعیت نامشخص یا فاقد تایید کافی است)")
+            lines.append("• شرط ورود و اقدام: معامله نکنید؛ منتظر تایید ساختار و مومنتوم در 5m/15m بمانید")
 
     return "\n".join(lines)
 
@@ -469,7 +583,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     analyzed_items: List[Dict[str, Any]] = []
     for sym in symbols:
         try:
-            raw = analyze_symbol(sym)
+            raw = _analyze_with_futures_preference(sym)
             curr = _compact_snapshot(raw)
             prev = stored_symbols.get(sym)
             changes = _diff_with_memory(prev, curr)
