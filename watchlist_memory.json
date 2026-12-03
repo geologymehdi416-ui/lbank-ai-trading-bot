@@ -1,66 +1,9 @@
 {
-  "updated_at": 1796271588,
+  "updated_at": 1796281248,
   "symbols": {
     "BTC_USDT": {
       "symbol": "BTC_USDT",
-      "price": 59197.48,
-      "trends": {
-        "4h": "DOWN",
-        "1h": "DOWN",
-        "15m": "RANGE"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796271557
-    },
-    "ETH_USDT": {
-      "symbol": "ETH_USDT",
-      "price": 1659.32,
-      "trends": {
-        "4h": "RANGE",
-        "1h": "DOWN",
-        "15m": "UP"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796271562
-    },
-    "SOL_USDT": {
-      "symbol": "SOL_USDT",
-      "price": 71.14,
-      "trends": {
-        "4h": "UP",
-        "1h": "DOWN",
-        "15m": "RANGE"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796271566
-    },
-    "LTC_USDT": {
-      "symbol": "LTC_USDT",
-      "price": 41.5,
+      "price": 57068.35,
       "trends": {
         "4h": "DOWN",
         "1h": "DOWN",
@@ -75,15 +18,72 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796271571
+      "last_seen_ts": 1796281209
+    },
+    "ETH_USDT": {
+      "symbol": "ETH_USDT",
+      "price": 1597.78,
+      "trends": {
+        "4h": "RANGE",
+        "1h": "DOWN",
+        "15m": "DOWN"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796281215
+    },
+    "SOL_USDT": {
+      "symbol": "SOL_USDT",
+      "price": 67.82,
+      "trends": {
+        "4h": "UP",
+        "1h": "DOWN",
+        "15m": "DOWN"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796281220
+    },
+    "LTC_USDT": {
+      "symbol": "LTC_USDT",
+      "price": 40.43,
+      "trends": {
+        "4h": "DOWN",
+        "1h": "DOWN",
+        "15m": "DOWN"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796281226
     },
     "HYPE_USDT": {
       "symbol": "HYPE_USDT",
-      "price": 64.65,
+      "price": 62.42,
       "trends": {
         "4h": "UP",
         "1h": "DOWN",
-        "15m": "UP"
+        "15m": "RANGE"
       },
       "has_setup": false,
       "side": null,
@@ -94,15 +94,15 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796271575
+      "last_seen_ts": 1796281231
     },
     "XAUT_USDT": {
       "symbol": "XAUT_USDT",
-      "price": 3656.5,
+      "price": 3680.3,
       "trends": {
         "4h": "UP",
-        "1h": "RANGE",
-        "15m": "UP"
+        "1h": "UP",
+        "15m": "RANGE"
       },
       "has_setup": false,
       "side": null,
@@ -113,15 +113,15 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796271580
+      "last_seen_ts": 1796281237
     },
     "PAXG_USDT": {
       "symbol": "PAXG_USDT",
-      "price": 3657.93,
+      "price": 3681.76,
       "trends": {
         "4h": "RANGE",
         "1h": "UP",
-        "15m": "UP"
+        "15m": "RANGE"
       },
       "has_setup": false,
       "side": null,
@@ -132,15 +132,15 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796271584
+      "last_seen_ts": 1796281243
     },
     "ZEC_USDT": {
       "symbol": "ZEC_USDT",
-      "price": 779.08,
+      "price": 728.15,
       "trends": {
         "4h": "UP",
         "1h": "DOWN",
-        "15m": "UP"
+        "15m": "DOWN"
       },
       "has_setup": false,
       "side": null,
@@ -151,7 +151,7 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796271588
+      "last_seen_ts": 1796281248
     }
   }
 }
