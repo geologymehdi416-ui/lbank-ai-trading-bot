@@ -446,9 +446,7 @@ def pick_ict_zone(
             return False
         dist_pct = dist(z) / price * 100.0 if price > 0 else 999.0
         if long:
-            # LONG entry should not chase above current price
             return z["bottom"] <= price * 1.0005 and dist_pct <= MAX_ENTRY_DIST_PCT
-        # SHORT entry should not sell below current price
         return z["top"] >= price * 0.9995 and dist_pct <= MAX_ENTRY_DIST_PCT
 
     cands: List[Tuple[int, float, Dict[str, Any]]] = []
@@ -578,6 +576,35 @@ def current_session_fa() -> str:
     return "سشن نیویورک"
 
 
+def _recent_momentum(D: Dict[str, Dict[str, Any]]) -> float:
+    """
+    Returns positive value for bullish recent candle momentum,
+    negative for bearish momentum.
+    """
+    score = 0.0
+    for tf_name, weight in (("5m", 1.2), ("15m", 1.5)):
+        d = D.get(tf_name)
+        if not d:
+            continue
+        cs: Candles = d["cs"]
+        a = max(d["atr"], 1e-12)
+        n = len(cs)
+        if n < 6:
+            continue
+        for i in range(n - 5, n):
+            body = cs.c[i] - cs.o[i]
+            rng = max(cs.h[i] - cs.l[i], 1e-12)
+            strength = max(-1.5, min(1.5, body / a))
+            close_pos = (cs.c[i] - cs.l[i]) / rng
+            bias_c = (close_pos - 0.5) * 2.0
+            score += weight * (0.65 * strength + 0.35 * bias_c)
+
+        shift_pct = ((cs.c[-1] - cs.c[-6]) / max(cs.c[-6], 1e-12)) * 100.0
+        score += weight * max(-2.0, min(2.0, shift_pct * 1.5))
+
+    return score
+
+
 def _build_targets(
     D: Dict[str, Dict[str, Any]],
     side: str,
@@ -655,6 +682,18 @@ def _candidate_side(
     pd_: Optional[Dict[str, Any]],
 ) -> Optional[str]:
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
+    mom = _recent_momentum(D)
+
+    if mom >= 2.2:
+        if d4["trend"] == "DOWN" and d1["trend"] == "DOWN":
+            return None
+        return "LONG"
+
+    if mom <= -2.2:
+        if d4["trend"] == "UP" and d1["trend"] == "UP":
+            return None
+        return "SHORT"
+
     if d4["trend"] == "DOWN" and d1["trend"] == "UP" and d15["trend"] == "UP":
         return None
     if d4["trend"] == "UP" and d1["trend"] == "DOWN" and d15["trend"] == "DOWN":
@@ -664,6 +703,7 @@ def _candidate_side(
         (3.0 if d4["trend"] == "UP" else -3.0 if d4["trend"] == "DOWN" else 0.0)
         + (2.5 if d1["trend"] == "UP" else -2.5 if d1["trend"] == "DOWN" else 0.0)
         + (1.5 if d15["trend"] == "UP" else -1.5 if d15["trend"] == "DOWN" else 0.0)
+        + (0.8 * max(-3.0, min(3.0, mom)))
     )
     if pd_:
         if pd_["pos"] <= 50:
@@ -671,9 +711,9 @@ def _candidate_side(
         else:
             bull -= 1.0
 
-    if bull >= 3.0 and (not pd_ or pd_["pos"] <= 52):
+    if bull >= 3.0 and (not pd_ or pd_["pos"] <= 55):
         return "LONG"
-    if bull <= -3.0 and (not pd_ or pd_["pos"] >= 48):
+    if bull <= -3.0 and (not pd_ or pd_["pos"] >= 45):
         return "SHORT"
     return None
 
@@ -737,6 +777,12 @@ def build_balanced_plan(
     pd_ = premium_discount(D, price)
     side = _candidate_side(D, pd_)
     if not side:
+        return None
+
+    mom = _recent_momentum(D)
+    if side == "SHORT" and mom > 1.5:
+        return None
+    if side == "LONG" and mom < -1.5:
         return None
 
     pen = prof["sweep_pen_atr"]
