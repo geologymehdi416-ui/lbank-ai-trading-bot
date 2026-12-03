@@ -18,10 +18,18 @@ import time
 from typing import Any, Dict, List, Optional
 
 from signal_scanner import (
+    FEE_PCT,
+    MAX_ENTRY_DIST_PCT,
+    MAX_STOP_PCT,
+    MIN_STOP_PCT,
     analyze_symbol,
+    detect_displacement_mss,
+    detect_sweep,
     fmt_price,
     local_now,
     normalize_symbol,
+    pick_ict_zone,
+    premium_discount,
     send_telegram,
     split_message,
     to_plain,
@@ -29,7 +37,10 @@ from signal_scanner import (
 )
 
 DEFAULT_MEMORY_FILE = os.getenv("WATCHLIST_MEMORY_FILE", "watchlist_memory.json")
-DEFAULT_WATCHLIST = os.getenv("WATCHLIST_SYMBOLS", "BTC_USDT,ETH_USDT,SOL_USDT,LTC_USDT")
+DEFAULT_WATCHLIST = os.getenv(
+    "WATCHLIST_SYMBOLS",
+    "BTC_USDT,ETH_USDT,SOL_USDT,LTC_USDT,AGT_USDT,HYPE_USDT,XAUT_USDT,PAXG_USDT,ZEC_USDT",
+)
 
 
 def load_memory(path: str) -> Dict[str, Any]:
@@ -52,9 +63,140 @@ def save_memory(path: str, memory: Dict[str, Any]) -> None:
     os.replace(tmp_path, path)
 
 
+def _candle_momentum(D: Dict[str, Any]) -> float:
+    score = 0.0
+    for tf_name, weight in (("5m", 1.2), ("15m", 1.5)):
+        d = D.get(tf_name)
+        if not d:
+            continue
+        cs = d["cs"]
+        a = max(float(d["atr"]), 1e-12)
+        n = len(cs)
+        if n < 6:
+            continue
+        for i in range(n - 5, n):
+            body = cs.c[i] - cs.o[i]
+            rng = max(cs.h[i] - cs.l[i], 1e-12)
+            strength = max(-1.5, min(1.5, body / a))
+            close_pos = (cs.c[i] - cs.l[i]) / rng
+            bias_c = (close_pos - 0.5) * 2.0
+            score += weight * (0.65 * strength + 0.35 * bias_c)
+
+        shift_pct = ((cs.c[-1] - cs.c[-6]) / max(cs.c[-6], 1e-12)) * 100.0
+        score += weight * max(-2.0, min(2.0, shift_pct * 1.5))
+    return score
+
+
+def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """
+    Ensures the setup direction aligns with higher-timeframe trend + real candle momentum,
+    rebuilding a clean entry/SL/TP1 when flipping between LONG and SHORT.
+    """
+    D = raw["D"]
+    price = float(raw["price"])
+    prof = raw.get("prof", {})
+    plan = raw.get("plan")
+
+    t4 = D["4h"]["trend"]
+    t1 = D["1h"]["trend"]
+    t15 = D["15m"]["trend"]
+    mom = _candle_momentum(D)
+
+    htf_bias = 0.0
+    htf_bias += 2.0 if t4 == "UP" else (-2.0 if t4 == "DOWN" else 0.0)
+    htf_bias += 1.5 if t1 == "UP" else (-1.5 if t1 == "DOWN" else 0.0)
+    htf_bias += 0.8 if t15 == "UP" else (-0.8 if t15 == "DOWN" else 0.0)
+    combined = htf_bias + 0.8 * max(-3.0, min(3.0, mom))
+
+    desired_side: Optional[str] = None
+    if t4 == "DOWN" and t1 == "DOWN" and mom <= 1.2:
+        desired_side = "SHORT"
+    elif t4 == "UP" and t1 == "UP" and mom >= -1.2:
+        desired_side = "LONG"
+    elif combined >= 1.4:
+        desired_side = "LONG"
+    elif combined <= -1.4:
+        desired_side = "SHORT"
+
+    if plan and (not desired_side or plan.get("side") == desired_side):
+        return plan
+
+    if not desired_side:
+        return plan
+
+    atr15 = max(float(D["15m"]["atr"]), price * 1e-4)
+    buf_atr = float(prof.get("sl_buf_atr", 0.35))
+    pen = float(prof.get("sweep_pen_atr", 0.05))
+    sweep_obj = detect_sweep(D["15m"], desired_side, 24, pen) or detect_sweep(
+        D["5m"], desired_side, 24, pen
+    )
+    mss_obj = detect_displacement_mss(D["15m"], desired_side, sweep_obj) or detect_displacement_mss(
+        D["5m"], desired_side, sweep_obj
+    )
+    zone = pick_ict_zone([D["15m"], D["5m"]], desired_side, price)
+
+    if desired_side == "SHORT":
+        entry = price
+        if zone:
+            z_mid = (zone["bottom"] + zone["top"]) / 2.0
+            if z_mid >= price * 0.998 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
+                entry = 0.4 * price + 0.6 * z_mid
+        sl = max(entry * (1.0 + max(MIN_STOP_PCT, 0.75) / 100.0), entry + (0.85 + buf_atr) * atr15)
+        if sweep_obj and sweep_obj["extreme"] > entry:
+            sl = max(sl, sweep_obj["extreme"] + 0.25 * atr15)
+        sl = min(sl, entry * (1.0 + MAX_STOP_PCT / 100.0))
+        risk_pct = max(MIN_STOP_PCT, abs(sl - entry) / entry * 100.0)
+        sl = entry * (1.0 + risk_pct / 100.0)
+        tp1 = entry * (1.0 - max(0.85, 1.6 * risk_pct) / 100.0)
+    else:
+        entry = price
+        if zone:
+            z_mid = (zone["bottom"] + zone["top"]) / 2.0
+            if z_mid <= price * 1.002 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
+                entry = 0.4 * price + 0.6 * z_mid
+        sl = min(entry * (1.0 - max(MIN_STOP_PCT, 0.75) / 100.0), entry - (0.85 + buf_atr) * atr15)
+        if sweep_obj and sweep_obj["extreme"] < entry:
+            sl = min(sl, sweep_obj["extreme"] - 0.25 * atr15)
+        sl = max(sl, entry * (1.0 - MAX_STOP_PCT / 100.0))
+        risk_pct = max(MIN_STOP_PCT, abs(sl - entry) / entry * 100.0)
+        sl = entry * (1.0 - risk_pct / 100.0)
+        tp1 = entry * (1.0 + max(0.85, 1.6 * risk_pct) / 100.0)
+
+    dist_pct = (entry - price) / price * 100.0
+    cost = 2.0 * FEE_PCT
+    rr1 = (abs(tp1 - entry) / entry * 100.0 - cost) / (risk_pct + cost)
+    pd_ = premium_discount(D, price)
+    zone_txt = f" در ناحیه {pd_['zone']}" if pd_ else ""
+    dir_fa = "لانگ (خرید)" if desired_side == "LONG" else "شورت (فروش)"
+    status = (
+        "محدوده ورود فعال؛ با تأیید کندل بررسی شود"
+        if abs(dist_pct) <= 0.15
+        else (
+            f"منتظر رسیدن قیمت به محدوده شورت ({dist_pct:+.2f}%)"
+            if desired_side == "SHORT"
+            else f"منتظر رسیدن قیمت به محدوده لانگ ({dist_pct:+.2f}%)"
+        )
+    )
+    analysis_fa = (
+        f"ستاپ {dir_fa} (4H {t4} / 1H {t1} / 15m {t15}){zone_txt} "
+        f"هم‌راستا با مومنتوم کندل‌ها ({mom:+.2f})؛ تارگت اول با RR خالص {rr1:.2f} "
+        f"و باطل‌شدن فراتر از SL ({fmt_price(sl)}) تنظیم شد."
+    )
+    return {
+        "side": desired_side,
+        "entry": entry,
+        "sl": sl,
+        "tp1": tp1,
+        "status": status,
+        "sweep": sweep_obj,
+        "mss": mss_obj,
+        "analysis_fa": analysis_fa,
+    }
+
+
 def _compact_snapshot(r: Dict[str, Any]) -> Dict[str, Any]:
     D = r["D"]
-    plan = r.get("plan") or {}
+    plan = _reconcile_plan_direction(r) or {}
     sweep = plan.get("sweep") or {}
     return {
         "symbol": r["symbol"],
