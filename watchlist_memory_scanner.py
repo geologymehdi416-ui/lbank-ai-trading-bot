@@ -64,8 +64,12 @@ def save_memory(path: str, memory: Dict[str, Any]) -> None:
 
 
 def _candle_momentum(D: Dict[str, Any]) -> float:
+    """
+    Measures real candle strength and short-term price shift on 5m and 15m
+    (ignoring 1m noise).
+    """
     score = 0.0
-    for tf_name, weight in (("5m", 1.2), ("15m", 1.6)):
+    for tf_name, weight in (("5m", 1.3), ("15m", 1.7)):
         d = D.get(tf_name)
         if not d:
             continue
@@ -105,27 +109,45 @@ def _build_trader_analysis(
         "هم‌راستا با روند کلان"
         if (desired_side == "LONG" and t4 == "UP" and t1 == "UP")
         or (desired_side == "SHORT" and t4 == "DOWN" and t1 == "DOWN")
-        else "اصلاحی / کوتاه‌مدت در دل روند ترکیبی"
+        else "اصلاحی در دل روند ترکیبی"
     )
-    mom_txt = "صعودی قوی" if mom >= 1.5 else "صعودی ملایم" if mom > 0.3 else "نزولی قوی" if mom <= -1.5 else "نزولی ملایم" if mom < -0.3 else "متعادل"
+    mom_txt = (
+        "صعودی قوی"
+        if mom >= 1.5
+        else "صعودی ملایم"
+        if mom > 0.3
+        else "نزولی قوی"
+        if mom <= -1.5
+        else "نزولی ملایم"
+        if mom < -0.3
+        else "متعادل"
+    )
 
-    parts: List[str] = [f"سناریو {dir_fa} ({htf_align}) | مومنتوم 5m/15m: {mom_txt} ({mom:+.2f})."]
+    parts: List[str] = [
+        f"سناریو {dir_fa} ({htf_align}) | مومنتوم 5m/15m: {mom_txt} ({mom:+.2f})."
+    ]
 
     if sweep_obj and mss_obj:
-        parts.append(f"تاییدیه: شکار نقدینگی {sweep_obj['pool_type']} ({sweep_obj['tf']}) + شکست ساختار (MSS) و جابه‌جایی قیمت.")
+        parts.append(
+            f"تاییدیه: سوئیپ {sweep_obj['pool_type']} ({sweep_obj['tf']}) + شکست ساختار (MSS) و حرکت پرقدرت."
+        )
     elif sweep_obj:
-        parts.append(f"تاییدیه: سوئیپ نقدینگی {sweep_obj['pool_type']} در {sweep_obj['tf']} و واکنش به سطح کلیدی.")
+        parts.append(
+            f"تاییدیه: شکار نقدینگی {sweep_obj['pool_type']} در {sweep_obj['tf']} و واکنش به سطح کلیدی."
+        )
     elif mss_obj:
         parts.append(f"تاییدیه: شکست ساختار کوتاه‌مدت (MSS) در {mss_obj['tf']}.")
     else:
-        parts.append("تاییدیه: حرکت هم‌جهت روند و فشار کندل‌های اخیر.")
+        parts.append("تاییدیه: حرکت هم‌جهت روند و قدرت کندل‌های 5m/15m.")
 
     if zone:
-        parts.append(f"ناحیه ورود حول {zone['kind']} ({zone['tf']}).")
+        parts.append(f"محدوده ورود: {zone['kind']} ({zone['tf']}).")
     if pd_:
         parts.append(f"موقعیت قیمت: {pd_['zone']} ({pd_['pos']:.0f}%).")
 
-    parts.append(f"حد ضرر پشت محدوده ابطال در {fmt_price(sl)} | RR خالص TP1: {rr1:.2f}.")
+    parts.append(
+        f"حد ضرر پشت محدوده ابطال در {fmt_price(sl)} | RR خالص TP1: {rr1:.2f}."
+    )
     return " ".join(parts)
 
 
@@ -147,7 +169,6 @@ def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     desired_side: Optional[str] = None
     if t4 == "DOWN" and t1 == "DOWN":
-        # Avoid counter-trend LONG unless strong bullish momentum + lower liquidity sweep exists
         sw_long = detect_sweep(D["15m"], "LONG", 24, pen) or detect_sweep(D["5m"], "LONG", 24, pen)
         if t15 == "UP" and mom >= 2.2 and sw_long:
             desired_side = "LONG"
@@ -197,7 +218,7 @@ def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         cost = 2.0 * FEE_PCT
         rr1 = max(0.5, (abs(tp1 - entry) / entry * 100.0 - cost) / max(0.1, risk_pct + cost))
         status = (
-            "ورود فعال؛ با کندل تایید در جهت معامله بررسی شود"
+            "ورود فعال؛ با تایید کندل 5m/15m بررسی شود"
             if abs(dist_pct) <= 0.15
             else (
                 f"منتظر رسیدن قیمت به محدوده شورت ({dist_pct:+.2f}%)"
@@ -206,7 +227,17 @@ def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             )
         )
         analysis_fa = _build_trader_analysis(
-            desired_side, t4, t1, t15, mom, pd_, sweep_obj or plan.get("sweep"), mss_obj or plan.get("mss"), zone, sl, rr1
+            desired_side,
+            t4,
+            t1,
+            t15,
+            mom,
+            pd_,
+            sweep_obj or plan.get("sweep"),
+            mss_obj or plan.get("mss"),
+            zone,
+            sl,
+            rr1,
         )
         return {
             **plan,
@@ -251,7 +282,7 @@ def _reconcile_plan_direction(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     cost = 2.0 * FEE_PCT
     rr1 = max(0.5, (abs(tp1 - entry) / entry * 100.0 - cost) / max(0.1, risk_pct + cost))
     status = (
-        "ورود فعال؛ با کندل تایید در جهت معامله بررسی شود"
+        "ورود فعال؛ با تایید کندل 5m/15m بررسی شود"
         if abs(dist_pct) <= 0.15
         else (
             f"منتظر رسیدن قیمت به محدوده شورت ({dist_pct:+.2f}%)"
@@ -348,7 +379,7 @@ def format_memory_report(
     shown = [x for x in items if (x["changes"] or not only_changed)]
     active_count = sum(1 for x in items if x["curr"].get("has_setup"))
     lines: List[str] = [
-        f"🧠 <b>گزارش تریدری حافظه‌دار واچ‌لیست</b> — {local_now()}",
+        f"🧠 <b>گزارش تریدری حافظه‌دار واچ‌لیست (5m/15m/1H/4H)</b> — {local_now()}",
         f"تحت نظر: <b>{len(items)}</b> | ستاپ فعال: <b>{active_count}</b> | نمایش‌داده‌شده: <b>{len(shown)}</b>",
     ]
 
