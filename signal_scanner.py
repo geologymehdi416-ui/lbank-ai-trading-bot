@@ -56,7 +56,7 @@ MIN_RR1_NET = _env_float("MIN_RR1_NET", 0.9)
 MAX_TP_RR = _env_float("MAX_TP_RR", 12.0)
 MSS_MAX_DELAY = 10
 MSS_MIN_BODY = 0.65
-ACTIVE_SWING_BARS = int(_env_float("ACTIVE_SWING_BARS", 60))
+ACTIVE_SWING_BARS = int(_env_float("ACTIVE_SWING_BARS", 120))
 MAX_SETUPS_IN_REPORT = int(_env_float("MAX_SETUPS_IN_REPORT", 8))
 
 CAPITAL_USDT = _env_float("ACCOUNT_EQUITY_USDT", 1000.0)
@@ -97,7 +97,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/5.3", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-ict/5.4", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -559,10 +559,10 @@ def ltf_refine_entry(
     return base_entry, base_sl, None
 
 
-def active_chart_leg(d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def active_chart_leg(d: Dict[str, Any], bars: int = ACTIVE_SWING_BARS) -> Optional[Dict[str, Any]]:
     cs: Candles = d["cs"]
     n = len(cs)
-    start = max(0, n - ACTIVE_SWING_BARS)
+    start = max(0, n - bars)
     hs = [p for p in d["highs"] if p[0] >= start]
     ls = [p for p in d["lows"] if p[0] >= start]
     if not hs or not ls:
@@ -577,8 +577,47 @@ def active_chart_leg(d: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"dir": "DOWN", "A": hi_v, "B": lo_v, "diff": diff, "tf": d["name"]}
 
 
+def _fib_entry_for_side(
+    leg: Dict[str, Any], side: str, price: float
+) -> Optional[Tuple[float, str]]:
+    """
+    Computes a realistic Fibonacci retracement entry near 0.5 / 0.618 / 0.786
+    within MAX_ENTRY_DIST_PCT of current price.
+    """
+    if price <= 0 or leg["diff"] <= 0:
+        return None
+    hi = max(leg["A"], leg["B"])
+    lo = min(leg["A"], leg["B"])
+    span = hi - lo
+    if span <= 0:
+        return None
+
+    # Standard retracement levels measured from the leg range
+    levels = [
+        ("Fib 0.5", lo + 0.50 * span),
+        ("Fib 0.618", lo + 0.618 * span),
+        ("Fib 0.786", lo + 0.786 * span),
+    ]
+    cands: List[Tuple[float, float, str]] = []
+    for lbl, lvl in levels:
+        if side == "LONG" and lvl <= price * 1.002:
+            dist_pct = abs(price - lvl) / price * 100.0
+            if dist_pct <= MAX_ENTRY_DIST_PCT:
+                cands.append((dist_pct, lvl, lbl))
+        elif side == "SHORT" and lvl >= price * 0.998:
+            dist_pct = abs(lvl - price) / price * 100.0
+            if dist_pct <= MAX_ENTRY_DIST_PCT:
+                cands.append((dist_pct, lvl, lbl))
+
+    if not cands:
+        return None
+    cands.sort(key=lambda x: x[0])
+    _, best_lvl, best_lbl = cands[0]
+    return best_lvl, best_lbl
+
+
 def premium_discount(D: Dict[str, Dict[str, Any]], price: float) -> Optional[Dict[str, Any]]:
-    leg = active_chart_leg(D["1h"]) or active_chart_leg(D["15m"])
+    leg = active_chart_leg(D["4h"], 120) or active_chart_leg(D["1h"], 120) or active_chart_leg(D["15m"], 80)
     if not leg:
         return None
     hi = max(leg["A"], leg["B"])
@@ -749,6 +788,7 @@ def _build_analysis_note(
     sweep_obj: Optional[Dict[str, Any]],
     mss_obj: Optional[Dict[str, Any]],
     pd_: Optional[Dict[str, Any]],
+    fib_tag: Optional[str],
     ltf_tag: Optional[str],
     tp1_lbl: str,
 ) -> str:
@@ -771,18 +811,21 @@ def _build_analysis_note(
         trig_txt = "حرکت ساختاری و مومنتوم 5m/15m"
 
     diff_pct = (entry - price) / price * 100.0 if price > 0 else 0.0
+    fib_note = " روی %s" % fib_tag if fib_tag else ""
     if abs(diff_pct) <= 0.15:
-        timing_txt = "قیمت در محدوده ورود است؛ با کندل تایید در جهت معامله وارد شوید."
+        timing_txt = "قیمت در محدوده ورود%s است؛ با کندل تایید در جهت معامله وارد شوید." % fib_note
     elif side == "SHORT" and diff_pct > 0:
-        timing_txt = "ورود %+.2f%% بالاتر روی محدوده عرضه (%s) چیده شده تا در برگشت اصلاحی شورت بگیرید." % (
-            diff_pct, fmt_price(entry)
+        timing_txt = "ورود %+.2f%% بالاتر روی محدوده عرضه%s (%s) چیده شده تا در برگشت اصلاحی شورت بگیرید." % (
+            diff_pct, fib_note, fmt_price(entry)
         )
     elif side == "LONG" and diff_pct < 0:
-        timing_txt = "ورود %.2f%% پایین‌تر روی محدوده تقاضا (%s) چیده شده تا در اصلاح قیمت خرید کنید." % (
-            abs(diff_pct), fmt_price(entry)
+        timing_txt = "ورود %.2f%% پایین‌تر روی محدوده تقاضا%s (%s) چیده شده تا در اصلاح قیمت خرید کنید." % (
+            abs(diff_pct), fib_note, fmt_price(entry)
         )
     else:
-        timing_txt = "ورود روی %s تنظیم شده؛ هم‌راستایی کندل 5m/15m بررسی شود." % fmt_price(entry)
+        timing_txt = "ورود روی %s%s تنظیم شده؛ هم‌راستایی کندل 5m/15m بررسی شود." % (
+            fmt_price(entry), fib_note
+        )
 
     ltf_txt = " | پالایش: %s" % ltf_tag if ltf_tag else ""
     return (
@@ -808,10 +851,10 @@ def build_balanced_plan(
     if MIN_AVG_VOL_15M > 0 and prof.get("avg_vol_15m", 0.0) < MIN_AVG_VOL_15M:
         return None
 
-    d15, d1 = D["15m"], D["1h"]
+    d15, d1, d4 = D["15m"], D["1h"], D["4h"]
     atr15 = d15["atr"]
     mom = _recent_momentum(D)
-    leg = active_chart_leg(d15) or active_chart_leg(d1) or active_chart_leg(D["4h"])
+    leg = active_chart_leg(d1, 120) or active_chart_leg(d4, 120) or active_chart_leg(d15, 80)
     if not leg:
         hi_v = max(d15["cs"].h[-20:])
         lo_v = min(d15["cs"].l[-20:])
@@ -831,6 +874,8 @@ def build_balanced_plan(
     )
 
     zone = pick_ict_zone([d15, D["5m"]], side, price)
+    fib_pick = _fib_entry_for_side(leg, side, price)
+    fib_tag: Optional[str] = None
 
     if side == "SHORT":
         entry = price
@@ -840,13 +885,16 @@ def build_balanced_plan(
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
             chosen_z = prox_edge if abs(prox_edge - price) < abs(z_mid - price) else z_mid
             if chosen_z >= price * 0.998 and abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-                # Keep entry close to market price so fast drops are not missed
                 w_zone = 0.25 if mom <= -1.2 else 0.50
                 entry = (1.0 - w_zone) * entry + w_zone * chosen_z
             sl = max(sl, zone["top"] + buf_atr * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
-            model_tag = "ساختار / مومنتوم"
+            model_tag = "فیبو / مومنتوم"
+        if fib_pick:
+            fib_lvl, fib_lbl = fib_pick
+            fib_tag = "%s (%s)" % (fib_lbl, leg["tf"])
+            entry = 0.65 * entry + 0.35 * fib_lvl
         if sweep_obj and sweep_obj["extreme"] > entry:
             sl = max(sl, sweep_obj["extreme"] + 0.25 * atr15)
         max_sl = entry * (1.0 + MAX_STOP_PCT / 100.0)
@@ -867,7 +915,11 @@ def build_balanced_plan(
             sl = min(sl, zone["bottom"] - buf_atr * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
-            model_tag = "ساختار / مومنتوم"
+            model_tag = "فیبو / مومنتوم"
+        if fib_pick:
+            fib_lvl, fib_lbl = fib_pick
+            fib_tag = "%s (%s)" % (fib_lbl, leg["tf"])
+            entry = 0.65 * entry + 0.35 * fib_lvl
         if sweep_obj and sweep_obj["extreme"] < entry:
             sl = min(sl, sweep_obj["extreme"] - 0.25 * atr15)
         min_sl = entry * (1.0 - MAX_STOP_PCT / 100.0)
@@ -920,11 +972,12 @@ def build_balanced_plan(
         status = "منتظر رسیدن قیمت به محدوده لانگ (%+.2f%%)" % dist_pct
 
     analysis_fa = _build_analysis_note(
-        D, side, price, entry, sl, tp1, model_tag, sweep_obj, mss_obj, pd_, ltf_tag, tp1_lbl
+        D, side, price, entry, sl, tp1, model_tag, sweep_obj, mss_obj, pd_, fib_tag, ltf_tag, tp1_lbl
     )
     quality_score = (
         (4 if confluence else 2 if sweep_obj else 1) * 100
         + (20 if ltf_tag else 0)
+        + (10 if fib_tag else 0)
         + int(round(rr1 * 10))
     )
 
