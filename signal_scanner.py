@@ -4,7 +4,7 @@
 signal_scanner.py
 -----------------
 Analysis-only crypto futures signal scanner (NO order execution).
-Adapts ICT/liquidity/OB/FVG/OTE & multi-timeframe refinement per active liquid symbol.
+Fast, clear, and responsive ICT/liquidity/OB/FVG/Fibonacci scanner on 5m/15m/1H/4H.
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def _env_float(name: str, default: float) -> float:
 RISK_PCT = _env_float("RISK_PCT", 0.5)
 TARGET_LEVERAGE = _env_float("TARGET_LEVERAGE", _env_float("DEFAULT_LEVERAGE", 5.0))
 MAX_LEVERAGE = _env_float("MAX_LEVERAGE", 10.0)
-REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.25)
+REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.20)
 
 MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 2.5)
 MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 3.0)
@@ -55,7 +55,7 @@ FEE_PCT = _env_float("FEE_PCT", 0.06)
 MIN_RR1_NET = _env_float("MIN_RR1_NET", 0.9)
 MAX_TP_RR = _env_float("MAX_TP_RR", 12.0)
 MSS_MAX_DELAY = 10
-MSS_MIN_BODY = 0.70
+MSS_MIN_BODY = 0.65
 ACTIVE_SWING_BARS = int(_env_float("ACTIVE_SWING_BARS", 60))
 MAX_SETUPS_IN_REPORT = int(_env_float("MAX_SETUPS_IN_REPORT", 8))
 
@@ -97,7 +97,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/5.1", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-ict/5.3", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -719,23 +719,8 @@ def _candidate_side(
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
     mom = _recent_momentum(D)
 
-    # Guard against counter-trend setups when all three timeframes align in one direction
-    if d4["trend"] == "UP" and d1["trend"] == "UP" and d15["trend"] == "UP":
-        return "SHORT" if mom <= -2.5 else "LONG"
-    if d4["trend"] == "DOWN" and d1["trend"] == "DOWN" and d15["trend"] == "DOWN":
-        return "LONG" if mom >= 2.5 else "SHORT"
-
-    bias, _, score = _overview_bias(D, price if price > 0 else d15["close"])
-
-    if mom >= 2.2:
-        return "LONG"
-    if mom <= -2.2:
-        return "SHORT"
-
-    if bias == "لانگ" and score >= 2 and mom > -1.5:
-        return "LONG"
-    if bias == "شورت" and score <= -2 and mom < 1.5:
-        return "SHORT"
+    if abs(mom) >= 1.8:
+        return "LONG" if mom > 0 else "SHORT"
 
     bull = (
         (3.0 if d4["trend"] == "UP" else -3.0 if d4["trend"] == "DOWN" else 0.0)
@@ -746,9 +731,9 @@ def _candidate_side(
     if pd_:
         bull += 0.8 if pd_["pos"] <= 50 else -0.8
 
-    if bull >= 1.5:
+    if bull >= 0.5:
         return "LONG"
-    if bull <= -1.5:
+    if bull <= -0.5:
         return "SHORT"
     return "LONG" if mom >= 0 else "SHORT"
 
@@ -756,13 +741,16 @@ def _candidate_side(
 def _build_analysis_note(
     D: Dict[str, Dict[str, Any]],
     side: str,
+    price: float,
+    entry: float,
+    sl: float,
+    tp1: float,
     model_tag: str,
     sweep_obj: Optional[Dict[str, Any]],
     mss_obj: Optional[Dict[str, Any]],
     pd_: Optional[Dict[str, Any]],
     ltf_tag: Optional[str],
     tp1_lbl: str,
-    sl: float,
 ) -> str:
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
     dir_fa = "لانگ (خرید)" if side == "LONG" else "شورت (فروش)"
@@ -771,29 +759,46 @@ def _build_analysis_note(
         TREND_FA[d1["trend"]],
         TREND_FA[d15["trend"]],
     )
-    zone_txt = " در ناحیه %s" % pd_["zone"] if pd_ else ""
+    zone_txt = " در %s" % pd_["zone"] if pd_ else ""
 
     if sweep_obj and mss_obj:
-        trig_txt = "لایه ۱–۲: شکار نقدینگی %s (%s) همراه با MSS و Displacement" % (
-            sweep_obj["pool_type"], sweep_obj["tf"]
-        )
+        trig_txt = "سوئیپ %s (%s) + MSS و حرکت پرقدرت" % (sweep_obj["pool_type"], sweep_obj["tf"])
     elif sweep_obj:
-        trig_txt = "لایه ۱–۲: شکار نقدینگی %s (%s) با هدف واکنش در %s" % (
-            sweep_obj["pool_type"], sweep_obj["tf"], model_tag
-        )
+        trig_txt = "سوئیپ %s (%s) و واکنش به سطح" % (sweep_obj["pool_type"], sweep_obj["tf"])
     elif mss_obj:
-        trig_txt = "لایه ۱–۲: شکست ساختار (MSS) در %s با هدف اصلاح به %s" % (mss_obj["tf"], model_tag)
+        trig_txt = "شکست ساختار (MSS) در %s" % mss_obj["tf"]
     else:
-        trig_txt = "لایه ۱–۲: حرکت هم‌جهت ساختار و مومنتوم (5m/15m) با ورود روی %s" % model_tag
+        trig_txt = "حرکت ساختاری و مومنتوم 5m/15m"
 
-    ltf_txt = (
-        " لایه ۳: ورود و حد ضرر با %s پالایش شده‌اند." % ltf_tag
-        if ltf_tag
-        else " لایه ۳: از ناحیه اصلی 5m/15m استفاده شده است."
-    )
+    diff_pct = (entry - price) / price * 100.0 if price > 0 else 0.0
+    if abs(diff_pct) <= 0.15:
+        timing_txt = "قیمت در محدوده ورود است؛ با کندل تایید در جهت معامله وارد شوید."
+    elif side == "SHORT" and diff_pct > 0:
+        timing_txt = "ورود %+.2f%% بالاتر روی محدوده عرضه (%s) چیده شده تا در برگشت اصلاحی شورت بگیرید." % (
+            diff_pct, fmt_price(entry)
+        )
+    elif side == "LONG" and diff_pct < 0:
+        timing_txt = "ورود %.2f%% پایین‌تر روی محدوده تقاضا (%s) چیده شده تا در اصلاح قیمت خرید کنید." % (
+            abs(diff_pct), fmt_price(entry)
+        )
+    else:
+        timing_txt = "ورود روی %s تنظیم شده؛ هم‌راستایی کندل 5m/15m بررسی شود." % fmt_price(entry)
+
+    ltf_txt = " | پالایش: %s" % ltf_tag if ltf_tag else ""
     return (
-        "ستاپ %s (%s)%s؛ %s.%s تارگت اول به سمت %s چیده شده و با تثبیت فراتر از SL (%s) باطل می‌شود."
-        % (dir_fa, trend_summary, zone_txt, trig_txt, ltf_txt, tp1_lbl, fmt_price(sl))
+        "%s (%s)%s | دلیل: %s (%s)%s. %s هدف اول %s (%s) و با تثبیت فراتر از SL (%s) باطل می‌شود."
+        % (
+            dir_fa,
+            trend_summary,
+            zone_txt,
+            trig_txt,
+            model_tag,
+            ltf_txt,
+            timing_txt,
+            fmt_price(tp1),
+            tp1_lbl,
+            fmt_price(sl),
+        )
     )
 
 
@@ -816,7 +821,7 @@ def build_balanced_plan(
     pd_ = premium_discount(D, price)
     side = _candidate_side(D, pd_, price)
     if not side:
-        return None
+        side = "LONG" if mom >= 0 else "SHORT"
 
     pen = prof["sweep_pen_atr"]
     buf_atr = prof["sl_buf_atr"]
@@ -835,8 +840,8 @@ def build_balanced_plan(
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
             chosen_z = prox_edge if abs(prox_edge - price) < abs(z_mid - price) else z_mid
             if chosen_z >= price * 0.998 and abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-                # Stay closer to current market price when bearish momentum is already strong
-                w_zone = 0.35 if mom <= -2.0 else 0.65
+                # Keep entry close to market price so fast drops are not missed
+                w_zone = 0.25 if mom <= -1.2 else 0.50
                 entry = (1.0 - w_zone) * entry + w_zone * chosen_z
             sl = max(sl, zone["top"] + buf_atr * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
@@ -857,7 +862,7 @@ def build_balanced_plan(
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
             chosen_z = prox_edge if abs(prox_edge - price) < abs(z_mid - price) else z_mid
             if chosen_z <= price * 1.002 and abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-                w_zone = 0.35 if mom >= 2.0 else 0.65
+                w_zone = 0.25 if mom >= 1.2 else 0.50
                 entry = (1.0 - w_zone) * entry + w_zone * chosen_z
             sl = min(sl, zone["bottom"] - buf_atr * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
@@ -908,13 +913,15 @@ def build_balanced_plan(
 
     confluence = bool(sweep_obj and mss_obj)
     if abs(dist_pct) <= 0.15:
-        status = "محدوده ورود فعال؛ با تأیید کندل 5m/15m بررسی شود"
+        status = "ورود در محدوده؛ با کندل تایید در جهت معامله بررسی شود"
     elif side == "SHORT":
         status = "منتظر رسیدن قیمت به محدوده شورت (%+.2f%%)" % dist_pct
     else:
         status = "منتظر رسیدن قیمت به محدوده لانگ (%+.2f%%)" % dist_pct
 
-    analysis_fa = _build_analysis_note(D, side, model_tag, sweep_obj, mss_obj, pd_, ltf_tag, tp1_lbl, sl)
+    analysis_fa = _build_analysis_note(
+        D, side, price, entry, sl, tp1, model_tag, sweep_obj, mss_obj, pd_, ltf_tag, tp1_lbl
+    )
     quality_score = (
         (4 if confluence else 2 if sweep_obj else 1) * 100
         + (20 if ltf_tag else 0)
