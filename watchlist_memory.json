@@ -1,29 +1,9 @@
 {
-  "updated_at": 1796381885,
+  "updated_at": 1796382786,
   "symbols": {
     "BTC_USDT": {
       "symbol": "BTC_USDT",
-      "price": 51279.46,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "DOWN",
-        "1h": "DOWN",
-        "15m": "UP"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796381859
-    },
-    "ETH_USDT": {
-      "symbol": "ETH_USDT",
-      "price": 1569.56,
+      "price": 51366.57,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
@@ -31,19 +11,39 @@
         "15m": "UP"
       },
       "has_setup": true,
+      "side": "SHORT",
+      "entry": 51366.57,
+      "sl": 51838.30718563,
+      "tp1": 50800.48537725,
+      "status": "قیمت در محدوده ورود شورت است؛ با کندل نزولی تایید روی 5m/15m بررسی شود",
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": "ستاپ شورت (فروش) (هم‌راستا با روند کلان) | مومنتوم 5m/15m: نزولی ملایم (-0.55). ساختار: شکست ساختار کوتاه‌مدت (MSS) در 15m. ناحیه کلیدی: OB+FVG (15m). موقعیت فعلی در موج: دیسکانت (پایین) (3%). پلن: ورود 51366.57، حد ضرر 51838.31 و تارگت اول 50800.49 (RR خالص 0.95). با تثبیت قیمت بالای 51838.31 سناریوی شورت باطل می‌شود.",
+      "last_seen_ts": 1796382749
+    },
+    "ETH_USDT": {
+      "symbol": "ETH_USDT",
+      "price": 1570.64,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "DOWN",
+        "1h": "UP",
+        "15m": "UP"
+      },
+      "has_setup": true,
       "side": "LONG",
-      "entry": 1570.1495,
-      "sl": 1531.03107308,
-      "tp1": 1640.56266846,
+      "entry": 1568.345,
+      "sl": 1531.78440179,
+      "tp1": 1609.27,
       "status": "قیمت در محدوده ورود لانگ است؛ با کندل صعودی تایید روی 5m/15m بررسی شود",
       "sweep_pool": "SSL+EQ",
       "sweep_tf": "15m",
-      "analysis_fa": "ستاپ لانگ (خرید) (اصلاحی در دل ساختار ترکیبی) | مومنتوم 5m/15m: صعودی قوی (+2.92). ساختار: سوئیپ نقدینگی SSL+EQ در 15m همراه با شکست ساختار (MSS) و حرکت پرقدرت. ناحیه کلیدی: OB+FVG (15m). موقعیت فعلی در موج: دیسکانت (پایین) (41%). پلن: ورود 1570.15، حد ضرر 1531.03 و تارگت اول 1640.56 (RR خالص 1.67). با تثبیت قیمت زیر 1531.03 سناریوی لانگ باطل می‌شود.",
-      "last_seen_ts": 1796381863
+      "analysis_fa": "ستاپ لانگ (خرید) (اصلاحی در دل ساختار ترکیبی) | مومنتوم 5m/15m: صعودی قوی (+2.83). ساختار: سوئیپ نقدینگی SSL+EQ در 15m همراه با شکست ساختار (MSS) و حرکت پرقدرت. ناحیه کلیدی: OB+FVG (15m). موقعیت فعلی در موج: دیسکانت (پایین) (23%). پلن: ورود 1568.35، حد ضرر 1531.78 و تارگت اول 1609.27 (RR خالص 1.02). با تثبیت قیمت زیر 1531.78 سناریوی لانگ باطل می‌شود.",
+      "last_seen_ts": 1796382754
     },
     "SOL_USDT": {
       "symbol": "SOL_USDT",
-      "price": 67.19,
+      "price": 67.13,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "UP",
@@ -59,111 +59,111 @@
       "sweep_pool": null,
       "sweep_tf": null,
       "analysis_fa": null,
-      "last_seen_ts": 1796381866
+      "last_seen_ts": 1796382759
     },
     "LTC_USDT": {
       "symbol": "LTC_USDT",
-      "price": 39.45,
+      "price": 39.41,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
-        "1h": "DOWN",
+        "1h": "UP",
         "15m": "UP"
       },
-      "has_setup": true,
-      "side": "SHORT",
-      "entry": 39.5075,
-      "sl": 40.05560336,
-      "tp1": 38.91,
-      "status": "قیمت در محدوده ورود شورت است؛ با کندل نزولی تایید روی 5m/15m بررسی شود",
-      "sweep_pool": "BSL",
-      "sweep_tf": "15m",
-      "analysis_fa": "ستاپ شورت (فروش) (هم‌راستا با روند کلان) | مومنتوم 5m/15m: صعودی ملایم (+0.65). ساختار: شکار نقدینگی BSL در 15m و واکنش به سطح کلیدی. ناحیه کلیدی: OB+FVG (5m). موقعیت فعلی در موج: دیسکانت (پایین) (22%). پلن: ورود 39.5075، حد ضرر 40.0556 و تارگت اول 38.9100 (RR خالص 0.92). با تثبیت قیمت بالای 40.0556 سناریوی شورت باطل می‌شود.",
-      "last_seen_ts": 1796381869
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796382763
     },
     "HYPE_USDT": {
       "symbol": "HYPE_USDT",
-      "price": 62.68,
+      "price": 62.72,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "UP",
-        "1h": "DOWN",
-        "15m": "UP"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796381876
-    },
-    "XAUT_USDT": {
-      "symbol": "XAUT_USDT",
-      "price": 3630.3,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "DOWN",
-        "1h": "DOWN",
-        "15m": "RANGE"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796381879
-    },
-    "PAXG_USDT": {
-      "symbol": "PAXG_USDT",
-      "price": 3629.86,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "DOWN",
-        "1h": "DOWN",
-        "15m": "RANGE"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1796381882
-    },
-    "ZEC_USDT": {
-      "symbol": "ZEC_USDT",
-      "price": 921.23,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "UP",
-        "1h": "DOWN",
+        "1h": "UP",
         "15m": "UP"
       },
       "has_setup": true,
       "side": "LONG",
-      "entry": 920.47925,
-      "sl": 892.8648725,
-      "tp1": 970.1851295,
+      "entry": 62.72,
+      "sl": 61.26208548,
+      "tp1": 64.39,
+      "status": "قیمت در محدوده ورود لانگ است؛ با کندل صعودی تایید روی 5m/15m بررسی شود",
+      "sweep_pool": "SSL+EQ",
+      "sweep_tf": "5m",
+      "analysis_fa": "ستاپ لانگ (خرید) (هم‌راستا با روند کلان) | مومنتوم 5m/15m: خنثی/نوسانی (-0.06). ساختار: سوئیپ نقدینگی SSL+EQ در 5m همراه با شکست ساختار (MSS) و حرکت پرقدرت. ناحیه کلیدی: OB+FVG (15m). موقعیت فعلی در موج: دیسکانت (پایین) (42%). پلن: ورود 62.7200، حد ضرر 61.2621 و تارگت اول 64.3900 (RR خالص 1.04). با تثبیت قیمت زیر 61.2621 سناریوی لانگ باطل می‌شود.",
+      "last_seen_ts": 1796382772
+    },
+    "XAUT_USDT": {
+      "symbol": "XAUT_USDT",
+      "price": 3634.3,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "DOWN",
+        "1h": "DOWN",
+        "15m": "RANGE"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796382777
+    },
+    "PAXG_USDT": {
+      "symbol": "PAXG_USDT",
+      "price": 3633.73,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "DOWN",
+        "1h": "DOWN",
+        "15m": "RANGE"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1796382781
+    },
+    "ZEC_USDT": {
+      "symbol": "ZEC_USDT",
+      "price": 914.9,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "UP",
+        "1h": "UP",
+        "15m": "UP"
+      },
+      "has_setup": true,
+      "side": "LONG",
+      "entry": 914.9,
+      "sl": 887.453,
+      "tp1": 964.3046,
       "status": "قیمت در محدوده ورود لانگ است؛ با کندل صعودی تایید روی 5m/15m بررسی شود",
       "sweep_pool": "SSL",
       "sweep_tf": "15m",
-      "analysis_fa": "ستاپ لانگ (خرید) (اصلاحی در دل ساختار ترکیبی) | مومنتوم 5m/15m: صعودی قوی (+1.81). ساختار: سوئیپ نقدینگی SSL در 15m همراه با شکست ساختار (MSS) و حرکت پرقدرت. ناحیه کلیدی: OB+FVG (15m). موقعیت فعلی در موج: پریمیوم (بالا) (81%). پلن: ورود 920.4793، حد ضرر 892.8649 و تارگت اول 970.1851 (RR خالص 1.69). با تثبیت قیمت زیر 892.8649 سناریوی لانگ باطل می‌شود.",
-      "last_seen_ts": 1796381885
+      "analysis_fa": "ستاپ لانگ (خرید) (هم‌راستا با روند کلان) | مومنتوم 5m/15m: نزولی ملایم (-0.71). ساختار: سوئیپ نقدینگی SSL در 15m همراه با شکست ساختار (MSS) و حرکت پرقدرت. ناحیه کلیدی: OB+FVG (15m). موقعیت فعلی در موج: پریمیوم (بالا) (81%). پلن: ورود 914.9000، حد ضرر 887.4530 و تارگت اول 964.3046 (RR خالص 1.69). با تثبیت قیمت زیر 887.4530 سناریوی لانگ باطل می‌شود.",
+      "last_seen_ts": 1796382786
     },
     "AGT_USDT": {
       "symbol": "AGT_USDT",
-      "price": 0.028022,
+      "price": 0.028058,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "UP",
@@ -172,14 +172,14 @@
       },
       "has_setup": true,
       "side": "SHORT",
-      "entry": 0.028022,
-      "sl": 0.02886266,
-      "tp1": 0.027192,
+      "entry": 0.028058,
+      "sl": 0.02889678,
+      "tp1": 0.02723,
       "status": "قیمت در محدوده ورود شورت است؛ با کندل نزولی تایید روی 5m/15m بررسی شود",
       "sweep_pool": "BSL",
       "sweep_tf": "15m",
-      "analysis_fa": "ستاپ شورت (فروش) (اصلاحی در دل ساختار ترکیبی) | مومنتوم 5m/15m: نزولی قوی (-15.65). ساختار: سوئیپ نقدینگی BSL در 15m همراه با شکست ساختار (MSS) و حرکت پرقدرت. ناحیه کلیدی: OB+FVG (5m). موقعیت فعلی در موج: پریمیوم (بالا) (88%). پلن: ورود 0.02802، حد ضرر 0.02886 و تارگت اول 0.02719 (RR خالص 0.91). با تثبیت قیمت بالای 0.02886 سناریوی شورت باطل می‌شود.",
-      "last_seen_ts": 1796381873
+      "analysis_fa": "ستاپ شورت (فروش) (اصلاحی در دل ساختار ترکیبی) | مومنتوم 5m/15m: نزولی قوی (-6.45). ساختار: سوئیپ نقدینگی BSL در 15m همراه با شکست ساختار (MSS) و حرکت پرقدرت. ناحیه کلیدی: OB+FVG (5m). موقعیت فعلی در موج: پریمیوم (بالا) (60%). پلن: ورود 0.02806، حد ضرر 0.02890 و تارگت اول 0.02723 (RR خالص 0.91). با تثبیت قیمت بالای 0.02890 سناریوی شورت باطل می‌شود.",
+      "last_seen_ts": 1796382768
     }
   }
 }
