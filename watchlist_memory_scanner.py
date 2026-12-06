@@ -4,14 +4,15 @@
 watchlist_memory_scanner.py
 ---------------------------
 Trader-grade stateful watchlist scanner with persistent JSON memory.
-Avoids forced/low-quality setups, prioritizes real trend & momentum alignment,
-and delivers clear, actionable analysis with invalidations.
+Avoids forced/low-quality setups, enforces directional entry geometry,
+and delivers accurate, actionable analysis with clear invalidations.
 """
 from __future__ import annotations
 
 import argparse
 import html
 import json
+import math
 import os
 import sys
 import time
@@ -27,7 +28,6 @@ from signal_scanner import (
     MIN_STOP_PCT,
     Candles,
     analyze_symbol,
-    atr,
     build_tf,
     coin_volatility_profile,
     detect_displacement_mss,
@@ -50,6 +50,7 @@ DEFAULT_WATCHLIST = os.getenv(
     "BTC_USDT,ETH_USDT,SOL_USDT,LTC_USDT,AGT_USDT,HYPE_USDT,XAUT_USDT,PAXG_USDT,ZEC_USDT",
 )
 LBANK_FUTURES_BASE = os.getenv("LBANK_FUTURES_BASE_URL", "https://fapi.lbkex.com").rstrip("/")
+MIN_NET_RR = float(os.getenv("MIN_NET_RR", "1.40"))
 
 FUTURES_TF_MAP = {
     "5m": ("5m", 300),
@@ -57,6 +58,13 @@ FUTURES_TF_MAP = {
     "1h": ("1h", 3600),
     "4h": ("4h", 14400),
 }
+
+
+def _finite(val: Any) -> bool:
+    try:
+        return math.isfinite(float(val))
+    except (TypeError, ValueError):
+        return False
 
 
 def load_memory(path: str) -> Dict[str, Any]:
@@ -88,7 +96,7 @@ def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Can
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.0"})
+            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.1"})
             with urllib.request.urlopen(req, timeout=8.0) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             rows_raw = payload.get("data") if isinstance(payload, dict) else payload
@@ -117,8 +125,8 @@ def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Can
 
 def _analyze_with_futures_preference(symbol: str) -> Dict[str, Any]:
     """
-    Tries LBank futures klines first for closer chart parity, falling back seamlessly
-    to analyze_symbol (LBank spot + scanner engine) if futures endpoints are unavailable.
+    Fetches LBank futures klines across 4h/1h/15m/5m with strict consistency;
+    falls back to analyze_symbol if futures klines are incomplete.
     """
     f_candles: Dict[str, Optional[Candles]] = {
         tf: _fetch_futures_klines(symbol, tf) for tf in ("4h", "1h", "15m", "5m")
@@ -130,6 +138,13 @@ def _analyze_with_futures_preference(symbol: str) -> Dict[str, Any]:
 
     D = {tf: build_tf(f_candles[tf], tf) for tf in ("4h", "1h", "15m", "5m") if f_candles[tf]}
     price = float(D["5m"]["close"])
+    close_15m = float(D["15m"]["close"])
+
+    # Guard against mismatched candle feeds between 5m and 15m
+    if not _finite(price) or price <= 0 or abs(price - close_15m) / max(close_15m, 1e-12) > 0.03:
+        base_raw["source"] = "اسکنر پایه (LBank)"
+        return base_raw
+
     prof = coin_volatility_profile(D, price)
     liq = ict_liquidity_pools(D["15m"], price)
     return {
@@ -194,7 +209,7 @@ def _describe_action_status(side: str, price: float, entry: float) -> str:
     if price <= 0 or entry <= 0:
         return "نیاز به بررسی دستی روی چارت"
     diff_pct = (entry - price) / price * 100.0
-    if abs(diff_pct) <= 0.15:
+    if abs(diff_pct) <= 0.12:
         return (
             "قیمت در محدوده ورود شورت است؛ با کندل نزولی تایید روی 5m/15m بررسی شود"
             if side == "SHORT"
@@ -291,14 +306,31 @@ def _build_trader_analysis(
     return " ".join(parts)
 
 
+def _valid_entry_geometry(side: str, price: float, entry: float, sl: float, tp1: float) -> bool:
+    if not all(_finite(x) and float(x) > 0 for x in (price, entry, sl, tp1)):
+        return False
+    if abs(entry - price) / price * 100.0 > MAX_ENTRY_DIST_PCT:
+        return False
+    if side == "SHORT":
+        # Short entry should not be placed far below current market price
+        if entry < price * 0.996:
+            return False
+        return sl > entry and tp1 < entry
+    else:
+        # Long entry should not be placed far above current market price
+        if entry > price * 1.004:
+            return False
+        return sl < entry and tp1 > entry
+
+
 def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """
-    Disciplined trader filter: only returns a setup when direction, momentum,
-    and structure make sense together; otherwise returns None instead of forcing a trade.
+    Disciplined trader filter: returns a setup only when direction, momentum,
+    zone geometry, and net R:R are all coherent.
     """
     D = raw["D"]
     price = float(raw["price"])
-    if price <= 0:
+    if not _finite(price) or price <= 0:
         return None
     prof = raw.get("prof", {})
     plan = raw.get("plan")
@@ -320,16 +352,12 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             desired_side = "LONG"
         elif mom <= 0.8:
             desired_side = "SHORT"
-        else:
-            desired_side = None
     elif t4 == "UP" and t1 == "UP":
         sw_short = detect_sweep(D["15m"], "SHORT", 24, pen) or detect_sweep(D["5m"], "SHORT", 24, pen)
         if t15 == "DOWN" and mom <= -2.5 and sw_short:
             desired_side = "SHORT"
         elif mom >= -0.8:
             desired_side = "LONG"
-        else:
-            desired_side = None
     else:
         score = (
             (1.5 if t4 == "UP" else -1.5 if t4 == "DOWN" else 0.0)
@@ -337,15 +365,21 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             + (1.2 if t15 == "UP" else -1.2 if t15 == "DOWN" else 0.0)
             + (1.0 * max(-3.0, min(3.0, mom)))
         )
-        if score >= 2.0:
+        if score >= 2.2:
             desired_side = "LONG"
-        elif score <= -2.0:
+        elif score <= -2.2:
             desired_side = "SHORT"
-        else:
-            desired_side = None
 
     if not desired_side:
         return None
+
+    # Penalize chasing LONG deep in extreme premium (>78%) or SHORT deep in extreme discount (<22%)
+    if pd_ and _finite(pd_.get("pos")):
+        pos = float(pd_["pos"])
+        if desired_side == "LONG" and pos > 78.0 and not (sweep_obj := detect_sweep(D["15m"], "LONG", 24, pen)):
+            return None
+        if desired_side == "SHORT" and pos < 22.0 and not (sweep_obj := detect_sweep(D["15m"], "SHORT", 24, pen)):
+            return None
 
     sweep_obj = detect_sweep(D["15m"], desired_side, 24, pen) or detect_sweep(
         D["5m"], desired_side, 24, pen
@@ -355,79 +389,86 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     )
     zone = pick_ict_zone([D["15m"], D["5m"]], desired_side, price)
 
-    # Require at least one structural/liquidity/zone clue or strong momentum
     if not (sweep_obj or mss_obj or zone or abs(mom) >= 2.2):
         return None
 
     if plan and plan.get("side") == desired_side:
-        entry = float(plan["entry"])
-        sl = float(plan["sl"])
-        tp1 = float(plan["tp1"])
-        if abs(entry - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-            risk_pct = max(MIN_STOP_PCT, min(MAX_STOP_PCT, abs(sl - entry) / entry * 100.0))
+        p_entry = float(plan.get("entry", 0.0))
+        p_sl = float(plan.get("sl", 0.0))
+        p_tp1 = float(plan.get("tp1", 0.0))
+        if _valid_entry_geometry(desired_side, price, p_entry, p_sl, p_tp1):
+            risk_pct = max(MIN_STOP_PCT, min(MAX_STOP_PCT, abs(p_sl - p_entry) / p_entry * 100.0))
             cost = 2.0 * FEE_PCT
-            rr1 = max(0.5, (abs(tp1 - entry) / entry * 100.0 - cost) / max(0.1, risk_pct + cost))
-            status = _describe_action_status(desired_side, price, entry)
-            analysis_fa = _build_trader_analysis(
-                desired_side,
-                t4,
-                t1,
-                t15,
-                mom,
-                price,
-                entry,
-                sl,
-                tp1,
-                pd_,
-                sweep_obj or plan.get("sweep"),
-                mss_obj or plan.get("mss"),
-                zone,
-                rr1,
-            )
-            return {
-                **plan,
-                "side": desired_side,
-                "entry": entry,
-                "sl": sl,
-                "tp1": tp1,
-                "status": status,
-                "sweep": sweep_obj or plan.get("sweep"),
-                "mss": mss_obj or plan.get("mss"),
-                "analysis_fa": analysis_fa,
-            }
+            rr1 = (abs(p_tp1 - p_entry) / p_entry * 100.0 - cost) / max(0.1, risk_pct + cost)
+            if rr1 >= MIN_NET_RR:
+                status = _describe_action_status(desired_side, price, p_entry)
+                analysis_fa = _build_trader_analysis(
+                    desired_side,
+                    t4,
+                    t1,
+                    t15,
+                    mom,
+                    price,
+                    p_entry,
+                    p_sl,
+                    p_tp1,
+                    pd_,
+                    sweep_obj or plan.get("sweep"),
+                    mss_obj or plan.get("mss"),
+                    zone,
+                    rr1,
+                )
+                return {
+                    **plan,
+                    "side": desired_side,
+                    "entry": p_entry,
+                    "sl": p_sl,
+                    "tp1": p_tp1,
+                    "status": status,
+                    "sweep": sweep_obj or plan.get("sweep"),
+                    "mss": mss_obj or plan.get("mss"),
+                    "analysis_fa": analysis_fa,
+                }
 
     if desired_side == "SHORT":
         entry = price
         if zone:
-            z_mid = (zone["bottom"] + zone["top"]) / 2.0
-            if z_mid >= price * 0.998 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-                # Blend closer to current price when momentum is already strongly bearish
-                w_zone = 0.45 if mom <= -2.5 else 0.65
-                entry = (1.0 - w_zone) * price + w_zone * z_mid
+            z_mid = (float(zone["bottom"]) + float(zone["top"])) / 2.0
+            # For SHORT pullback entry, prefer a valid zone at or slightly above current price
+            if z_mid >= price * 0.999 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
+                w_zone = 0.35 if mom <= -2.5 else 0.55
+                entry = max(price, (1.0 - w_zone) * price + w_zone * z_mid)
         sl = max(entry * (1.0 + max(MIN_STOP_PCT, 0.85) / 100.0), entry + (1.0 + buf_atr) * atr15)
-        if sweep_obj and sweep_obj["extreme"] > entry:
-            sl = max(sl, sweep_obj["extreme"] + 0.30 * atr15)
+        if sweep_obj and float(sweep_obj.get("extreme", 0.0)) > entry:
+            sl = max(sl, float(sweep_obj["extreme"]) + 0.30 * atr15)
         sl = min(sl, entry * (1.0 + MAX_STOP_PCT / 100.0))
         risk_pct = max(MIN_STOP_PCT, abs(sl - entry) / entry * 100.0)
         sl = entry * (1.0 + risk_pct / 100.0)
-        tp1 = entry * (1.0 - max(1.0, 1.8 * risk_pct) / 100.0)
+        tp1 = entry * (1.0 - max(1.0, 1.9 * risk_pct) / 100.0)
     else:
         entry = price
         if zone:
-            z_mid = (zone["bottom"] + zone["top"]) / 2.0
-            if z_mid <= price * 1.002 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-                w_zone = 0.45 if mom >= 2.5 else 0.65
-                entry = (1.0 - w_zone) * price + w_zone * z_mid
+            z_mid = (float(zone["bottom"]) + float(zone["top"])) / 2.0
+            # For LONG pullback entry, prefer a valid zone at or slightly below current price
+            if z_mid <= price * 1.001 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
+                w_zone = 0.35 if mom >= 2.5 else 0.55
+                entry = min(price, (1.0 - w_zone) * price + w_zone * z_mid)
         sl = min(entry * (1.0 - max(MIN_STOP_PCT, 0.85) / 100.0), entry - (1.0 + buf_atr) * atr15)
-        if sweep_obj and sweep_obj["extreme"] < entry:
-            sl = min(sl, sweep_obj["extreme"] - 0.30 * atr15)
+        if sweep_obj and float(sweep_obj.get("extreme", 0.0)) < entry and float(sweep_obj.get("extreme", 0.0)) > 0:
+            sl = min(sl, float(sweep_obj["extreme"]) - 0.30 * atr15)
         sl = max(sl, entry * (1.0 - MAX_STOP_PCT / 100.0))
         risk_pct = max(MIN_STOP_PCT, abs(sl - entry) / entry * 100.0)
         sl = entry * (1.0 - risk_pct / 100.0)
-        tp1 = entry * (1.0 + max(1.0, 1.8 * risk_pct) / 100.0)
+        tp1 = entry * (1.0 + max(1.0, 1.9 * risk_pct) / 100.0)
+
+    if not _valid_entry_geometry(desired_side, price, entry, sl, tp1):
+        return None
 
     cost = 2.0 * FEE_PCT
-    rr1 = max(0.5, (abs(tp1 - entry) / entry * 100.0 - cost) / max(0.1, risk_pct + cost))
+    rr1 = (abs(tp1 - entry) / entry * 100.0 - cost) / max(0.1, risk_pct + cost)
+    if rr1 < MIN_NET_RR:
+        return None
+
     status = _describe_action_status(desired_side, price, entry)
     analysis_fa = _build_trader_analysis(
         desired_side, t4, t1, t15, mom, price, entry, sl, tp1, pd_, sweep_obj, mss_obj, zone, rr1
