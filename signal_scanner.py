@@ -4,7 +4,7 @@
 signal_scanner.py
 -----------------
 Analysis-only crypto futures signal scanner (NO order execution).
-Fast, clear, and responsive ICT/liquidity/OB/FVG/Fibonacci scanner on 5m/15m/1H/4H.
+Sniper Fibonacci + ICT Liquidity/OB/FVG scanner on 5m/15m/1H/4H with clear Telegram output.
 """
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def _env_float(name: str, default: float) -> float:
 RISK_PCT = _env_float("RISK_PCT", 0.5)
 TARGET_LEVERAGE = _env_float("TARGET_LEVERAGE", _env_float("DEFAULT_LEVERAGE", 5.0))
 MAX_LEVERAGE = _env_float("MAX_LEVERAGE", 10.0)
-REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.20)
+REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.18)
 
 MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 2.5)
 MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 3.0)
@@ -91,13 +91,13 @@ def http_json(
     url: str,
     params: Optional[Dict[str, Any]] = None,
     body: Optional[Dict[str, Any]] = None,
-    retries: int = 4,
-    timeout: float = 15.0,
+    retries: int = 3,
+    timeout: float = 8.0,
 ) -> Any:
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-ict/5.4", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-fib-sniper/6.0", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -112,15 +112,15 @@ def http_json(
         except urllib.error.HTTPError as e:
             last_err = "HTTP %s" % e.code
             if e.code == 429 or e.code >= 500:
-                time.sleep(min(float(2 ** attempt), 20.0))
+                time.sleep(min(float(1.5 * attempt), 6.0))
                 continue
             raise ScanError(last_err)
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             last_err = "network: %s" % (getattr(e, "reason", None) or e)
-            time.sleep(min(2 ** attempt, 12))
+            time.sleep(min(1.5 * attempt, 5.0))
         except (json.JSONDecodeError, ValueError):
             last_err = "invalid JSON"
-            time.sleep(min(2 ** attempt, 12))
+            time.sleep(min(1.5 * attempt, 5.0))
     raise ScanError("request failed (%s)" % last_err)
 
 
@@ -144,7 +144,7 @@ class Candles:
         return len(self.c)
 
 
-def fetch_klines(symbol: str, tf: str, size: int = 240) -> Candles:
+def fetch_klines(symbol: str, tf: str, size: int = 160) -> Candles:
     typ, sec = TF_MAP[tf]
     now = int(time.time())
     start = now - size * sec
@@ -179,7 +179,7 @@ def fetch_klines(symbol: str, tf: str, size: int = 240) -> Candles:
 
 def fetch_price(symbol: str) -> Optional[float]:
     try:
-        data = http_json(LBANK_BASE + "/v2/ticker/24hr.do", {"symbol": symbol.lower()})
+        data = http_json(LBANK_BASE + "/v2/ticker/24hr.do", {"symbol": symbol.lower()}, retries=2, timeout=6.0)
         items = data.get("data") if isinstance(data, dict) else None
         if isinstance(items, list) and items:
             tk = items[0].get("ticker", {})
@@ -193,7 +193,7 @@ def fetch_price(symbol: str) -> Optional[float]:
 
 def fetch_pairs() -> Optional[set]:
     try:
-        data = http_json(LBANK_BASE + "/v2/currencyPairs.do")
+        data = http_json(LBANK_BASE + "/v2/currencyPairs.do", retries=2, timeout=6.0)
     except ScanError:
         return None
     items = data.get("data") if isinstance(data, dict) else data
@@ -577,43 +577,74 @@ def active_chart_leg(d: Dict[str, Any], bars: int = ACTIVE_SWING_BARS) -> Option
     return {"dir": "DOWN", "A": hi_v, "B": lo_v, "diff": diff, "tf": d["name"]}
 
 
-def _fib_entry_for_side(
-    leg: Dict[str, Any], side: str, price: float
-) -> Optional[Tuple[float, str]]:
+def _fib_sniper_entry(
+    D: Dict[str, Dict[str, Any]],
+    side: str,
+    price: float,
+    zone: Optional[Dict[str, Any]],
+) -> Optional[Tuple[float, str, bool]]:
     """
-    Computes a realistic Fibonacci retracement entry near 0.5 / 0.618 / 0.786
-    within MAX_ENTRY_DIST_PCT of current price.
+    Finds a high-precision Fibonacci retracement / OTE entry level (0.5, 0.618, 0.705, 0.786)
+    across active swing legs, prioritizing confluence with an ICT OB/FVG zone.
+    Returns (level, label, is_confluent).
     """
-    if price <= 0 or leg["diff"] <= 0:
-        return None
-    hi = max(leg["A"], leg["B"])
-    lo = min(leg["A"], leg["B"])
-    span = hi - lo
-    if span <= 0:
+    if price <= 0:
         return None
 
-    # Standard retracement levels measured from the leg range
-    levels = [
-        ("Fib 0.5", lo + 0.50 * span),
-        ("Fib 0.618", lo + 0.618 * span),
-        ("Fib 0.786", lo + 0.786 * span),
+    legs: List[Dict[str, Any]] = []
+    for tf_name, bars in (("1h", 120), ("4h", 120), ("15m", 80)):
+        lg = active_chart_leg(D[tf_name], bars)
+        if lg:
+            legs.append(lg)
+
+    ratios = [
+        ("Fib 0.618 (OTE)", 0.618),
+        ("Fib 0.705 (OTE)", 0.705),
+        ("Fib 0.5", 0.500),
+        ("Fib 0.786", 0.786),
     ]
-    cands: List[Tuple[float, float, str]] = []
-    for lbl, lvl in levels:
-        if side == "LONG" and lvl <= price * 1.002:
-            dist_pct = abs(price - lvl) / price * 100.0
-            if dist_pct <= MAX_ENTRY_DIST_PCT:
-                cands.append((dist_pct, lvl, lbl))
-        elif side == "SHORT" and lvl >= price * 0.998:
-            dist_pct = abs(lvl - price) / price * 100.0
-            if dist_pct <= MAX_ENTRY_DIST_PCT:
-                cands.append((dist_pct, lvl, lbl))
 
-    if not cands:
-        return None
-    cands.sort(key=lambda x: x[0])
-    _, best_lvl, best_lbl = cands[0]
-    return best_lvl, best_lbl
+    best_confluent: Optional[Tuple[float, float, str]] = None
+    best_proximal: Optional[Tuple[float, float, str]] = None
+
+    for lg in legs:
+        hi = max(lg["A"], lg["B"])
+        lo = min(lg["A"], lg["B"])
+        span = hi - lo
+        if span <= 0:
+            continue
+
+        for r_lbl, r_val in ratios:
+            lvl = lo + r_val * span
+            if side == "LONG" and lvl > price * 1.002:
+                continue
+            if side == "SHORT" and lvl < price * 0.998:
+                continue
+            dist_pct = abs(lvl - price) / price * 100.0
+            if dist_pct > MAX_ENTRY_DIST_PCT:
+                continue
+
+            full_lbl = "%s [%s]" % (r_lbl, lg["tf"])
+            confluent = False
+            if zone and zone["bottom"] <= lvl <= zone["top"]:
+                confluent = True
+            elif zone:
+                z_span = max(zone["top"] - zone["bottom"], price * 0.001)
+                if min(abs(lvl - zone["bottom"]), abs(lvl - zone["top"])) <= 0.35 * z_span:
+                    confluent = True
+
+            if confluent:
+                if best_confluent is None or dist_pct < best_confluent[0]:
+                    best_confluent = (dist_pct, lvl, full_lbl)
+            else:
+                if best_proximal is None or dist_pct < best_proximal[0]:
+                    best_proximal = (dist_pct, lvl, full_lbl)
+
+    if best_confluent:
+        return best_confluent[1], best_confluent[2], True
+    if best_proximal:
+        return best_proximal[1], best_proximal[2], False
+    return None
 
 
 def premium_discount(D: Dict[str, Dict[str, Any]], price: float) -> Optional[Dict[str, Any]]:
@@ -789,6 +820,7 @@ def _build_analysis_note(
     mss_obj: Optional[Dict[str, Any]],
     pd_: Optional[Dict[str, Any]],
     fib_tag: Optional[str],
+    fib_confluent: bool,
     ltf_tag: Optional[str],
     tp1_lbl: str,
 ) -> str:
@@ -799,7 +831,7 @@ def _build_analysis_note(
         TREND_FA[d1["trend"]],
         TREND_FA[d15["trend"]],
     )
-    zone_txt = " در %s" % pd_["zone"] if pd_ else ""
+    zone_txt = " (%s)" % pd_["zone"] if pd_ else ""
 
     if sweep_obj and mss_obj:
         trig_txt = "سوئیپ %s (%s) + MSS و حرکت پرقدرت" % (sweep_obj["pool_type"], sweep_obj["tf"])
@@ -810,34 +842,37 @@ def _build_analysis_note(
     else:
         trig_txt = "حرکت ساختاری و مومنتوم 5m/15m"
 
+    if fib_tag:
+        fib_txt = "همگرایی نقطه‌زن %s" % fib_tag if fib_confluent else "تراز %s" % fib_tag
+    else:
+        fib_txt = "ساختار و مومنتوم"
+
     diff_pct = (entry - price) / price * 100.0 if price > 0 else 0.0
-    fib_note = " روی %s" % fib_tag if fib_tag else ""
     if abs(diff_pct) <= 0.15:
-        timing_txt = "قیمت در محدوده ورود%s است؛ با کندل تایید در جهت معامله وارد شوید." % fib_note
+        action_txt = "قیمت روی محدوده ورود (%s) است؛ با کندل تایید وارد شوید." % fmt_price(entry)
     elif side == "SHORT" and diff_pct > 0:
-        timing_txt = "ورود %+.2f%% بالاتر روی محدوده عرضه%s (%s) چیده شده تا در برگشت اصلاحی شورت بگیرید." % (
-            diff_pct, fib_note, fmt_price(entry)
+        action_txt = "ورود شورت روی %s (%+.2f%% بالاتر) در محدوده عرضه/اصلاح چیده شده." % (
+            fmt_price(entry), diff_pct
         )
     elif side == "LONG" and diff_pct < 0:
-        timing_txt = "ورود %.2f%% پایین‌تر روی محدوده تقاضا%s (%s) چیده شده تا در اصلاح قیمت خرید کنید." % (
-            abs(diff_pct), fib_note, fmt_price(entry)
+        action_txt = "ورود لانگ روی %s (%.2f%% پایین‌تر) در محدوده تقاضا/اصلاح چیده شده." % (
+            fmt_price(entry), abs(diff_pct)
         )
     else:
-        timing_txt = "ورود روی %s%s تنظیم شده؛ هم‌راستایی کندل 5m/15m بررسی شود." % (
-            fmt_price(entry), fib_note
-        )
+        action_txt = "ورود روی %s تنظیم شده؛ وضعیت کندل 5m/15m بررسی شود." % fmt_price(entry)
 
     ltf_txt = " | پالایش: %s" % ltf_tag if ltf_tag else ""
     return (
-        "%s (%s)%s | دلیل: %s (%s)%s. %s هدف اول %s (%s) و با تثبیت فراتر از SL (%s) باطل می‌شود."
+        "%s | روند: %s%s | محرک: %s | فیبو: %s (%s)%s. %s تارگت ۱: %s (%s) | ابطال: تثبیت فراتر از SL (%s)."
         % (
             dir_fa,
             trend_summary,
             zone_txt,
             trig_txt,
+            fib_txt,
             model_tag,
             ltf_txt,
-            timing_txt,
+            action_txt,
             fmt_price(tp1),
             tp1_lbl,
             fmt_price(sl),
@@ -874,8 +909,9 @@ def build_balanced_plan(
     )
 
     zone = pick_ict_zone([d15, D["5m"]], side, price)
-    fib_pick = _fib_entry_for_side(leg, side, price)
+    fib_pick = _fib_sniper_entry(D, side, price, zone)
     fib_tag: Optional[str] = None
+    fib_confluent = False
 
     if side == "SHORT":
         entry = price
@@ -890,11 +926,14 @@ def build_balanced_plan(
             sl = max(sl, zone["top"] + buf_atr * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
-            model_tag = "فیبو / مومنتوم"
+            model_tag = "نقطه‌زن فیبو"
         if fib_pick:
-            fib_lvl, fib_lbl = fib_pick
-            fib_tag = "%s (%s)" % (fib_lbl, leg["tf"])
-            entry = 0.65 * entry + 0.35 * fib_lvl
+            fib_lvl, fib_lbl, fib_confluent = fib_pick
+            fib_tag = fib_lbl
+            w_fib = 0.65 if fib_confluent else 0.40
+            entry = (1.0 - w_fib) * entry + w_fib * fib_lvl
+            if fib_confluent:
+                model_tag = "همگرایی %s + %s" % (fib_lbl, zone["kind"] if zone else "ساختار")
         if sweep_obj and sweep_obj["extreme"] > entry:
             sl = max(sl, sweep_obj["extreme"] + 0.25 * atr15)
         max_sl = entry * (1.0 + MAX_STOP_PCT / 100.0)
@@ -915,11 +954,14 @@ def build_balanced_plan(
             sl = min(sl, zone["bottom"] - buf_atr * atr15)
             model_tag = "ICT %s + فیبو" % zone["kind"]
         else:
-            model_tag = "فیبو / مومنتوم"
+            model_tag = "نقطه‌زن فیبو"
         if fib_pick:
-            fib_lvl, fib_lbl = fib_pick
-            fib_tag = "%s (%s)" % (fib_lbl, leg["tf"])
-            entry = 0.65 * entry + 0.35 * fib_lvl
+            fib_lvl, fib_lbl, fib_confluent = fib_pick
+            fib_tag = fib_lbl
+            w_fib = 0.65 if fib_confluent else 0.40
+            entry = (1.0 - w_fib) * entry + w_fib * fib_lvl
+            if fib_confluent:
+                model_tag = "همگرایی %s + %s" % (fib_lbl, zone["kind"] if zone else "ساختار")
         if sweep_obj and sweep_obj["extreme"] < entry:
             sl = min(sl, sweep_obj["extreme"] - 0.25 * atr15)
         min_sl = entry * (1.0 - MAX_STOP_PCT / 100.0)
@@ -972,12 +1014,25 @@ def build_balanced_plan(
         status = "منتظر رسیدن قیمت به محدوده لانگ (%+.2f%%)" % dist_pct
 
     analysis_fa = _build_analysis_note(
-        D, side, price, entry, sl, tp1, model_tag, sweep_obj, mss_obj, pd_, fib_tag, ltf_tag, tp1_lbl
+        D,
+        side,
+        price,
+        entry,
+        sl,
+        tp1,
+        model_tag,
+        sweep_obj,
+        mss_obj,
+        pd_,
+        fib_tag,
+        fib_confluent,
+        ltf_tag,
+        tp1_lbl,
     )
     quality_score = (
         (4 if confluence else 2 if sweep_obj else 1) * 100
+        + (25 if fib_confluent else 12 if fib_tag else 0)
         + (20 if ltf_tag else 0)
-        + (10 if fib_tag else 0)
         + int(round(rr1 * 10))
     )
 
@@ -1046,7 +1101,7 @@ def full_entry_block_fa(r: Dict[str, Any]) -> Optional[List[str]]:
     elif p.get("mss"):
         badge = "🔵 MSS"
     else:
-        badge = "⚪ ساختار/مومنتوم"
+        badge = "⚪ ساختار/فیبو"
 
     lines = [
         "<b>%s</b> (قیمت: <code>%s</code>) | <b>%s</b> (%s) | %s"
@@ -1126,7 +1181,7 @@ def coin_view_fa(r: Dict[str, Any]) -> str:
 def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]]) -> str:
     lev = max(1.0, min(MAX_LEVERAGE, TARGET_LEVERAGE))
     lines = [
-        "📊 <b>تحلیل زنده ICT، نقدینگی و فیبوناچی (5m/15m/1H/4H)</b> — %s" % local_now(),
+        "📊 <b>تحلیل زنده فیبوناچی نقطه‌زن و ICT (5m/15m/1H/4H)</b> — %s" % local_now(),
         "%s | اهرم: <b>%.0fx</b> | سقف فاصله ورود: %.1f%%"
         % (current_session_fa(), lev, MAX_ENTRY_DIST_PCT),
     ]
@@ -1237,7 +1292,7 @@ def send_telegram(text: str) -> bool:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Balanced ICT, Liquidity & Fibonacci Futures Scanner")
+    ap = argparse.ArgumentParser(description="Sniper Fibonacci, ICT Liquidity & OB/FVG Scanner")
     ap.add_argument("--symbols", default=os.getenv("SYMBOLS", DEFAULT_SYMBOLS))
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("-v", "--verbose", action="store_true")
