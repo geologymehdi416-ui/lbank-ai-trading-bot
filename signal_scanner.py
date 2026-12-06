@@ -4,7 +4,7 @@
 signal_scanner.py
 -----------------
 Analysis-only crypto futures signal scanner (NO order execution).
-Sniper Fibonacci + ICT Liquidity/OB/FVG scanner on 5m/15m/1H/4H with clear Telegram output.
+Sniper Fibonacci + ICT Liquidity/OB/FVG scanner on 5m/15m/1H/4H with 1-hour send pacing.
 """
 from __future__ import annotations
 
@@ -44,6 +44,10 @@ RISK_PCT = _env_float("RISK_PCT", 0.5)
 TARGET_LEVERAGE = _env_float("TARGET_LEVERAGE", _env_float("DEFAULT_LEVERAGE", 5.0))
 MAX_LEVERAGE = _env_float("MAX_LEVERAGE", 10.0)
 REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.18)
+
+# 1 hour = 3600 seconds between Telegram dispatches
+MIN_SEND_INTERVAL_SEC = _env_float("MIN_SEND_INTERVAL_SEC", 3600.0)
+SEND_STATE_FILE = os.getenv("SEND_STATE_FILE", ".last_send_state.json")
 
 MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 2.5)
 MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 3.0)
@@ -97,7 +101,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-fib-sniper/6.0", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-fib-sniper/6.1", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -583,11 +587,6 @@ def _fib_sniper_entry(
     price: float,
     zone: Optional[Dict[str, Any]],
 ) -> Optional[Tuple[float, str, bool]]:
-    """
-    Finds a high-precision Fibonacci retracement / OTE entry level (0.5, 0.618, 0.705, 0.786)
-    across active swing legs, prioritizing confluence with an ICT OB/FVG zone.
-    Returns (level, label, is_confluent).
-    """
     if price <= 0:
         return None
 
@@ -1079,6 +1078,42 @@ def local_now() -> str:
     return t.strftime("%Y-%m-%d %H:%M") + " (UTC%s%02d:%02d)" % (sign, hh, mm)
 
 
+def _read_last_send_ts() -> float:
+    try:
+        with open(SEND_STATE_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        if isinstance(data, dict):
+            return float(data.get("last_send_ts", 0.0) or 0.0)
+    except (OSError, ValueError, TypeError):
+        pass
+    return 0.0
+
+
+def _write_last_send_ts(ts: float) -> None:
+    try:
+        parent = os.path.dirname(SEND_STATE_FILE)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(SEND_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"last_send_ts": ts}, f)
+    except OSError as e:
+        log.warning("could not write send state %s: %s", SEND_STATE_FILE, e)
+
+
+def _can_send_now(force: bool = False) -> Tuple[bool, float]:
+    if force or os.getenv("FORCE_SEND", "").strip() in ("1", "true", "yes"):
+        return True, 0.0
+    if MIN_SEND_INTERVAL_SEC <= 0:
+        return True, 0.0
+    last_ts = _read_last_send_ts()
+    if last_ts <= 0:
+        return True, 0.0
+    elapsed = time.time() - last_ts
+    if elapsed >= MIN_SEND_INTERVAL_SEC:
+        return True, 0.0
+    return False, MIN_SEND_INTERVAL_SEC - elapsed
+
+
 def full_entry_block_fa(r: Dict[str, Any]) -> Optional[List[str]]:
     p = r.get("plan")
     if not p:
@@ -1182,7 +1217,7 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]]) 
     lev = max(1.0, min(MAX_LEVERAGE, TARGET_LEVERAGE))
     lines = [
         "📊 <b>تحلیل زنده فیبوناچی نقطه‌زن و ICT (5m/15m/1H/4H)</b> — %s" % local_now(),
-        "%s | اهرم: <b>%.0fx</b> | سقف فاصله ورود: %.1f%%"
+        "%s | اهرم: <b>%.0fx</b> | بازه ارسال: <b>1h</b> | سقف فاصله ورود: %.1f%%"
         % (current_session_fa(), lev, MAX_ENTRY_DIST_PCT),
     ]
     setups: List[Tuple[int, List[str]]] = []
@@ -1295,6 +1330,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Sniper Fibonacci, ICT Liquidity & OB/FVG Scanner")
     ap.add_argument("--symbols", default=os.getenv("SYMBOLS", DEFAULT_SYMBOLS))
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--force-send", action="store_true", help="Ignore 1-hour send interval once")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
 
@@ -1325,11 +1361,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             errors.append((sym, "unexpected error: %s" % e))
 
     outbox: List[str] = []
-    base_send = (lambda t: print(t) or True) if args.dry_run else send_telegram
+    can_send, rem_sec = _can_send_now(force=args.force_send)
 
     def send(t: str) -> bool:
         outbox.append(to_plain(t))
-        return base_send(t)
+        if args.dry_run:
+            print(t)
+            return True
+        if not can_send:
+            log.info("skipping telegram send; %.0fs remaining until next 1h slot", rem_sec)
+            return False
+        sent = send_telegram(t)
+        if sent:
+            _write_last_send_ts(time.time())
+        return sent
 
     if not results:
         send(
