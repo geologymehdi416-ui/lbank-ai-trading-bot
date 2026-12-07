@@ -12,6 +12,7 @@ import argparse
 import html
 import json
 import logging
+import math
 import os
 import re
 import sys
@@ -51,12 +52,12 @@ SEND_STATE_FILE = os.getenv("SEND_STATE_FILE", ".last_send_state.json")
 
 MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 2.5)
 MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 3.0)
-MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.25)
+MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.30)
 MIN_CANDLES = 80
 MIN_AVG_VOL_15M = _env_float("MIN_AVG_VOL_15M", 0.0)
 
 FEE_PCT = _env_float("FEE_PCT", 0.06)
-MIN_RR1_NET = _env_float("MIN_RR1_NET", 0.9)
+MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.20)
 MAX_TP_RR = _env_float("MAX_TP_RR", 12.0)
 MSS_MAX_DELAY = 10
 MSS_MIN_BODY = 0.65
@@ -74,6 +75,13 @@ TF_MAP: Dict[str, Tuple[str, int]] = {
 
 TREND_FA = {"UP": "صعودی", "DOWN": "نزولی", "RANGE": "رنج"}
 TREND_ARROW = {"UP": "↑", "DOWN": "↓", "RANGE": "↔"}
+
+
+def _finite(val: Any) -> bool:
+    try:
+        return math.isfinite(float(val))
+    except (TypeError, ValueError):
+        return False
 
 
 class ScanError(Exception):
@@ -101,7 +109,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-fib-sniper/6.1", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-fib-sniper/6.2", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -476,8 +484,8 @@ def pick_ict_zone(
             return False
         dist_pct = dist(z) / price * 100.0 if price > 0 else 999.0
         if long:
-            return z["bottom"] <= price * 1.002 and dist_pct <= MAX_ENTRY_DIST_PCT
-        return z["top"] >= price * 0.998 and dist_pct <= MAX_ENTRY_DIST_PCT
+            return z["bottom"] <= price * 1.001 and dist_pct <= MAX_ENTRY_DIST_PCT
+        return z["top"] >= price * 0.999 and dist_pct <= MAX_ENTRY_DIST_PCT
 
     cands: List[Tuple[int, float, Dict[str, Any]]] = []
     fvgs = [z for z in allz if z["kind"] == "FVG"]
@@ -615,9 +623,9 @@ def _fib_sniper_entry(
 
         for r_lbl, r_val in ratios:
             lvl = lo + r_val * span
-            if side == "LONG" and lvl > price * 1.002:
+            if side == "LONG" and lvl > price * 1.001:
                 continue
-            if side == "SHORT" and lvl < price * 0.998:
+            if side == "SHORT" and lvl < price * 0.999:
                 continue
             dist_pct = abs(lvl - price) / price * 100.0
             if dist_pct > MAX_ENTRY_DIST_PCT:
@@ -727,9 +735,9 @@ def _build_targets(
             for _, p in D[tf_name]["highs"]:
                 if p > entry:
                     cands.append((lbl, p))
-        cands.append(("هدف گام ۱", entry * (1.0 + max(0.55, 1.2 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۲", entry * (1.0 + max(1.0, 2.0 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۳", entry * (1.0 + max(1.6, 3.2 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۱", entry * (1.0 + max(0.75, 1.45 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۲", entry * (1.0 + max(1.25, 2.30 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۳", entry * (1.0 + max(1.90, 3.50 * risk_pct) / 100.0)))
     else:
         if leg["dir"] == "DOWN":
             cands.append(("کف موج (1.0)", B))
@@ -739,12 +747,12 @@ def _build_targets(
             for _, p in D[tf_name]["lows"]:
                 if p < entry:
                     cands.append((lbl, p))
-        cands.append(("هدف گام ۱", entry * (1.0 - max(0.55, 1.2 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۲", entry * (1.0 - max(1.0, 2.0 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۳", entry * (1.0 - max(1.6, 3.2 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۱", entry * (1.0 - max(0.75, 1.45 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۲", entry * (1.0 - max(1.25, 2.30 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۳", entry * (1.0 - max(1.90, 3.50 * risk_pct) / 100.0)))
 
     cands.sort(key=lambda x: abs(x[1] - entry))
-    min_step_pct = max(0.25, 0.40 * risk_pct)
+    min_step_pct = max(0.30, 0.45 * risk_pct)
     selected: List[Tuple[str, float, float]] = []
     last_dist = 0.0
     used_labels = set()
@@ -825,6 +833,11 @@ def _build_analysis_note(
 ) -> str:
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
     dir_fa = "لانگ (خرید)" if side == "LONG" else "شورت (فروش)"
+    htf_counter = (
+        (side == "LONG" and d4["trend"] == "DOWN" and d1["trend"] == "DOWN")
+        or (side == "SHORT" and d4["trend"] == "UP" and d1["trend"] == "UP")
+    )
+    mode_fa = "اصلاحی / خلاف 4H&1H" if htf_counter else "هم‌راستا/پشتیبانی‌شده"
     trend_summary = "4H %s / 1H %s / 15m %s" % (
         TREND_FA[d4["trend"]],
         TREND_FA[d1["trend"]],
@@ -862,9 +875,10 @@ def _build_analysis_note(
 
     ltf_txt = " | پالایش: %s" % ltf_tag if ltf_tag else ""
     return (
-        "%s | روند: %s%s | محرک: %s | فیبو: %s (%s)%s. %s تارگت ۱: %s (%s) | ابطال: تثبیت فراتر از SL (%s)."
+        "%s [%s] | روند: %s%s | محرک: %s | فیبو: %s (%s)%s. %s تارگت ۱: %s (%s) | ابطال: تثبیت فراتر از SL (%s)."
         % (
             dir_fa,
+            mode_fa,
             trend_summary,
             zone_txt,
             trig_txt,
@@ -883,6 +897,8 @@ def build_balanced_plan(
     D: Dict[str, Dict[str, Any]], price: float, prof: Dict[str, Any]
 ) -> Optional[Dict[str, Any]]:
     if MIN_AVG_VOL_15M > 0 and prof.get("avg_vol_15m", 0.0) < MIN_AVG_VOL_15M:
+        return None
+    if not _finite(price) or price <= 0:
         return None
 
     d15, d1, d4 = D["15m"], D["1h"], D["4h"]
@@ -914,12 +930,12 @@ def build_balanced_plan(
 
     if side == "SHORT":
         entry = price
-        sl = max(entry * (1.0 + max(MIN_STOP_PCT, 0.8) / 100.0), entry + max(0.8 * atr15, buf_atr * atr15))
+        sl = max(entry * (1.0 + max(MIN_STOP_PCT, 0.85) / 100.0), entry + max(0.85 * atr15, buf_atr * atr15))
         if zone:
             prox_edge = zone["bottom"] + 0.25 * (zone["top"] - zone["bottom"])
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
             chosen_z = prox_edge if abs(prox_edge - price) < abs(z_mid - price) else z_mid
-            if chosen_z >= price * 0.998 and abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
+            if chosen_z >= price * 0.999 and abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
                 w_zone = 0.25 if mom <= -1.2 else 0.50
                 entry = (1.0 - w_zone) * entry + w_zone * chosen_z
             sl = max(sl, zone["top"] + buf_atr * atr15)
@@ -939,15 +955,15 @@ def build_balanced_plan(
         if sl > max_sl:
             sl = max_sl
         if price >= sl:
-            sl = entry * (1.0 + max(MIN_STOP_PCT, 0.6) / 100.0)
+            sl = entry * (1.0 + max(MIN_STOP_PCT, 0.7) / 100.0)
     else:
         entry = price
-        sl = min(entry * (1.0 - max(MIN_STOP_PCT, 0.8) / 100.0), entry - max(0.8 * atr15, buf_atr * atr15))
+        sl = min(entry * (1.0 - max(MIN_STOP_PCT, 0.85) / 100.0), entry - max(0.85 * atr15, buf_atr * atr15))
         if zone:
             prox_edge = zone["top"] - 0.25 * (zone["top"] - zone["bottom"])
             z_mid = (zone["bottom"] + zone["top"]) / 2.0
             chosen_z = prox_edge if abs(prox_edge - price) < abs(z_mid - price) else z_mid
-            if chosen_z <= price * 1.002 and abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
+            if chosen_z <= price * 1.001 and abs(chosen_z - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
                 w_zone = 0.25 if mom >= 1.2 else 0.50
                 entry = (1.0 - w_zone) * entry + w_zone * chosen_z
             sl = min(sl, zone["bottom"] - buf_atr * atr15)
@@ -967,7 +983,7 @@ def build_balanced_plan(
         if sl < min_sl:
             sl = min_sl
         if price <= sl:
-            sl = entry * (1.0 - max(MIN_STOP_PCT, 0.6) / 100.0)
+            sl = entry * (1.0 - max(MIN_STOP_PCT, 0.7) / 100.0)
 
     entry, sl, ltf_tag = ltf_refine_entry(D, side, entry, sl, price, prof)
     if ltf_tag:
@@ -976,6 +992,7 @@ def build_balanced_plan(
     dist_pct = (entry - price) / price * 100.0
     if abs(dist_pct) > MAX_ENTRY_DIST_PCT:
         entry = price
+        dist_pct = 0.0
 
     risk_pct = max(MIN_STOP_PCT, min(MAX_STOP_PCT, abs(sl - entry) / entry * 100.0))
     if side == "SHORT":
@@ -986,13 +1003,13 @@ def build_balanced_plan(
     targets = _build_targets(D, side, entry, sl, leg)
     if not targets:
         if side == "LONG":
-            t1 = entry * (1.0 + max(0.8, 1.5 * risk_pct) / 100.0)
-            t2 = entry * (1.0 + max(1.4, 2.4 * risk_pct) / 100.0)
-            t3 = entry * (1.0 + max(2.2, 3.6 * risk_pct) / 100.0)
+            t1 = entry * (1.0 + max(0.85, 1.55 * risk_pct) / 100.0)
+            t2 = entry * (1.0 + max(1.40, 2.45 * risk_pct) / 100.0)
+            t3 = entry * (1.0 + max(2.10, 3.65 * risk_pct) / 100.0)
         else:
-            t1 = entry * (1.0 - max(0.8, 1.5 * risk_pct) / 100.0)
-            t2 = entry * (1.0 - max(1.4, 2.4 * risk_pct) / 100.0)
-            t3 = entry * (1.0 - max(2.2, 3.6 * risk_pct) / 100.0)
+            t1 = entry * (1.0 - max(0.85, 1.55 * risk_pct) / 100.0)
+            t2 = entry * (1.0 - max(1.40, 2.45 * risk_pct) / 100.0)
+            t3 = entry * (1.0 - max(2.10, 3.65 * risk_pct) / 100.0)
         cost = 2.0 * FEE_PCT
         targets = [
             ("هدف گام ۱", t1, (abs(t1 - entry) / entry * 100.0 - cost) / (risk_pct + cost)),
@@ -1124,8 +1141,13 @@ def full_entry_block_fa(r: Dict[str, Any]) -> Optional[List[str]]:
     cost = 2.0 * FEE_PCT
 
     lev = max(1.0, min(MAX_LEVERAGE, TARGET_LEVERAGE))
-    notional = CAPITAL_USDT * lev
-    actual_risk_usdt = notional * ((risk_pct + cost) / 100.0)
+    # Risk-targeted sizing based on account equity and RISK_PCT
+    target_risk_usdt = CAPITAL_USDT * (max(0.05, RISK_PCT) / 100.0)
+    effective_stop_pct = max(0.1, risk_pct + cost)
+    suggested_notional = target_risk_usdt / (effective_stop_pct / 100.0)
+    max_notional = CAPITAL_USDT * lev
+    notional = min(suggested_notional, max_notional)
+    actual_risk_usdt = notional * (effective_stop_pct / 100.0)
     actual_risk_pct = (actual_risk_usdt / CAPITAL_USDT) * 100.0 if CAPITAL_USDT > 0 else 0.0
 
     how = "بازار" if abs(p["dist_pct"]) <= 0.15 else "لیمیت"
@@ -1158,7 +1180,7 @@ def full_entry_block_fa(r: Dict[str, Any]) -> Optional[List[str]]:
                 % (idx, html.escape(lbl), fmt_price(val), ratio)
             )
     lines.append(
-        "• اهرم: <b>%.0fx</b> | حجم: <b>%.2f</b> | ریسک واقعی: %.2f%% (%.2f واحد)"
+        "• اهرم: <b>%.0fx</b> | حجم پیشنهادی: <b>%.2f</b> | ریسک حساب: %.2f%% (%.2f واحد)"
         % (lev, notional, actual_risk_pct, actual_risk_usdt)
     )
     lines.append("• تحلیل: %s" % html.escape(p["analysis_fa"]))
