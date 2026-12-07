@@ -4,7 +4,8 @@
 signal_scanner.py
 -----------------
 Analysis-only crypto futures signal scanner (NO order execution).
-Sniper Fibonacci + ICT Liquidity/OB/FVG scanner on 5m/15m/1H/4H with 1-hour send pacing.
+Sniper Fibonacci + ICT Liquidity/OB/FVG scanner on 5m/15m/1H/4H with 1-hour send pacing
+and 5-pillar scoring (Technical, Fundamental/News, Opportunity, Whales, Risk).
 """
 from __future__ import annotations
 
@@ -21,7 +22,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 log = logging.getLogger("signal_scanner")
 
@@ -65,6 +66,12 @@ ACTIVE_SWING_BARS = int(_env_float("ACTIVE_SWING_BARS", 120))
 MAX_SETUPS_IN_REPORT = int(_env_float("MAX_SETUPS_IN_REPORT", 8))
 
 CAPITAL_USDT = _env_float("ACCOUNT_EQUITY_USDT", 1000.0)
+NEWS_PAUSE = os.getenv("NEWS_PAUSE", "").strip().lower() in ("1", "true", "yes")
+FUNDAMENTAL_WATCH_SYMBOLS: Set[str] = {
+    s.strip().upper()
+    for s in os.getenv("FUNDAMENTAL_WATCH_SYMBOLS", "").split(",")
+    if s.strip()
+}
 
 TF_MAP: Dict[str, Tuple[str, int]] = {
     "5m": ("minute5", 300),
@@ -109,7 +116,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-fib-sniper/6.2", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-fib-sniper/6.3", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -703,6 +710,149 @@ def _recent_momentum(D: Dict[str, Dict[str, Any]]) -> float:
     return score
 
 
+def _whale_flow_metrics(D: Dict[str, Dict[str, Any]], side: str) -> Tuple[float, str]:
+    """
+    Estimates whale/capital flow from recent volume spikes and directional candle flow
+    on 15m and 5m timeframes. Returns (vol_ratio, label_fa).
+    """
+    ratios: List[float] = []
+    aligned_hits = 0
+    for tf_name in ("15m", "5m"):
+        d = D.get(tf_name)
+        if not d:
+            continue
+        cs: Candles = d["cs"]
+        if len(cs.v) < 25:
+            continue
+        base_vols = [x for x in cs.v[-25:-3] if x > 0]
+        recent_vols = [x for x in cs.v[-3:] if x > 0]
+        if not base_vols or not recent_vols:
+            continue
+        avg_base = sum(base_vols) / len(base_vols)
+        avg_rec = sum(recent_vols) / len(recent_vols)
+        ratio = avg_rec / max(avg_base, 1e-12)
+        ratios.append(ratio)
+
+        for idx in range(len(cs.c) - 3, len(cs.c)):
+            is_bull = cs.c[idx] > cs.o[idx]
+            if (side == "LONG" and is_bull) or (side == "SHORT" and not is_bull):
+                if cs.v[idx] >= 1.25 * avg_base:
+                    aligned_hits += 1
+
+    vol_ratio = sum(ratios) / len(ratios) if ratios else 1.0
+    if vol_ratio >= 1.6 and aligned_hits >= 1:
+        label = "ورود/فشار نهنگ قوی (%.1fx)" % vol_ratio
+    elif vol_ratio >= 1.2:
+        label = "جریان حجم فعال (%.1fx)" % vol_ratio
+    else:
+        label = "حجم عادی (%.1fx)" % vol_ratio
+    return vol_ratio, label
+
+
+def evaluate_five_pillars(
+    symbol: str,
+    D: Dict[str, Dict[str, Any]],
+    price: float,
+    prof: Dict[str, Any],
+    side: str,
+    sweep_obj: Optional[Dict[str, Any]],
+    mss_obj: Optional[Dict[str, Any]],
+    fib_tag: Optional[str],
+    fib_confluent: bool,
+    dist_pct: float,
+    risk_pct: float,
+    rr1: float,
+) -> Dict[str, Any]:
+    """
+    Scores a setup across 5 pillars (each out of 20 -> total out of 100):
+    1) Technical, 2) Fundamental/News, 3) Opportunity, 4) Whales/Flow, 5) Risk Management.
+    """
+    d4, d1, d15 = D["4h"], D["1h"], D["15m"]
+
+    # 1. Technical (0..20)
+    tech = 6.0
+    if (side == "LONG" and d4["trend"] == "UP") or (side == "SHORT" and d4["trend"] == "DOWN"):
+        tech += 3.5
+    if (side == "LONG" and d1["trend"] == "UP") or (side == "SHORT" and d1["trend"] == "DOWN"):
+        tech += 3.0
+    if (side == "LONG" and d15["trend"] == "UP") or (side == "SHORT" and d15["trend"] == "DOWN"):
+        tech += 2.0
+    if sweep_obj:
+        tech += 2.5
+    if mss_obj:
+        tech += 2.0
+    if fib_confluent:
+        tech += 2.0
+    elif fib_tag:
+        tech += 1.0
+    tech = max(0.0, min(20.0, tech))
+
+    # 2. Fundamental & News (0..20)
+    fund = 17.0
+    fund_notes: List[str] = []
+    if symbol.upper() in FUNDAMENTAL_WATCH_SYMBOLS:
+        fund -= 6.0
+        fund_notes.append("ارز تحت پایش رویداد/توکنومیک")
+    if NEWS_PAUSE:
+        fund -= 7.0
+        fund_notes.append("هشدار اخبار کلان فعال")
+    fund = max(0.0, min(20.0, fund))
+    fund_txt = " / ".join(fund_notes) if fund_notes else "پایدار"
+
+    # 3. Opportunity (0..20)
+    opp = 8.0
+    if prof.get("avg_vol_15m", 0.0) > 0:
+        opp += 4.0
+    if abs(dist_pct) <= 1.0:
+        opp += 5.0
+    elif abs(dist_pct) <= MAX_ENTRY_DIST_PCT:
+        opp += 2.5
+    if d15["trend"] != "RANGE" or sweep_obj:
+        opp += 3.0
+    opp = max(0.0, min(20.0, opp))
+
+    # 4. Whales / Capital Flow (0..20)
+    vol_ratio, whale_lbl = _whale_flow_metrics(D, side)
+    if vol_ratio >= 1.8:
+        whale = 19.0
+    elif vol_ratio >= 1.4:
+        whale = 16.0
+    elif vol_ratio >= 1.1:
+        whale = 13.0
+    else:
+        whale = 9.0
+
+    # 5. Risk Management (0..20)
+    risk_score = 6.0
+    if rr1 >= 1.5:
+        risk_score += 7.0
+    elif rr1 >= 1.25:
+        risk_score += 5.0
+    elif rr1 >= MIN_RR1_NET:
+        risk_score += 3.0
+    if 0.45 <= risk_pct <= 2.40:
+        risk_score += 7.0
+    elif MIN_STOP_PCT <= risk_pct <= MAX_STOP_PCT:
+        risk_score += 4.0
+    risk_score = max(0.0, min(20.0, risk_score))
+
+    total = int(round(tech + fund + opp + whale + risk_score))
+    summary_fa = (
+        "کل %d/100 (تکنیکال %.0f | فاندامنتال %.0f [%s] | فرصت %.0f | نهنگ %.0f [%s] | ریسک %.0f)"
+        % (total, tech, fund, fund_txt, opp, whale, whale_lbl, risk_score)
+    )
+    return {
+        "total_score": total,
+        "tech": tech,
+        "fund": fund,
+        "opp": opp,
+        "whale": whale,
+        "risk": risk_score,
+        "vol_ratio": vol_ratio,
+        "summary_fa": summary_fa,
+    }
+
+
 def _build_targets(
     D: Dict[str, Dict[str, Any]],
     side: str,
@@ -894,7 +1044,10 @@ def _build_analysis_note(
 
 
 def build_balanced_plan(
-    D: Dict[str, Dict[str, Any]], price: float, prof: Dict[str, Any]
+    D: Dict[str, Dict[str, Any]],
+    price: float,
+    prof: Dict[str, Any],
+    symbol: str = "",
 ) -> Optional[Dict[str, Any]]:
     if MIN_AVG_VOL_15M > 0 and prof.get("avg_vol_15m", 0.0) < MIN_AVG_VOL_15M:
         return None
@@ -1021,6 +1174,10 @@ def build_balanced_plan(
     tp2_lbl, tp2, rr2 = targets[1] if len(targets) > 1 else ("", None, None)
     tp3_lbl, tp3, rr3 = targets[2] if len(targets) > 2 else ("", None, None)
 
+    pillars = evaluate_five_pillars(
+        symbol, D, price, prof, side, sweep_obj, mss_obj, fib_tag, fib_confluent, dist_pct, risk_pct, rr1
+    )
+
     confluence = bool(sweep_obj and mss_obj)
     if abs(dist_pct) <= 0.15:
         status = "ورود در محدوده؛ با کندل تایید در جهت معامله بررسی شود"
@@ -1047,6 +1204,7 @@ def build_balanced_plan(
     )
     quality_score = (
         (4 if confluence else 2 if sweep_obj else 1) * 100
+        + pillars["total_score"] * 2
         + (25 if fib_confluent else 12 if fib_tag else 0)
         + (20 if ltf_tag else 0)
         + int(round(rr1 * 10))
@@ -1073,6 +1231,7 @@ def build_balanced_plan(
         "confluence": confluence,
         "sweep": sweep_obj,
         "mss": mss_obj,
+        "pillars": pillars,
         "quality_score": quality_score,
     }
 
@@ -1141,7 +1300,6 @@ def full_entry_block_fa(r: Dict[str, Any]) -> Optional[List[str]]:
     cost = 2.0 * FEE_PCT
 
     lev = max(1.0, min(MAX_LEVERAGE, TARGET_LEVERAGE))
-    # Risk-targeted sizing based on account equity and RISK_PCT
     target_risk_usdt = CAPITAL_USDT * (max(0.05, RISK_PCT) / 100.0)
     effective_stop_pct = max(0.1, risk_pct + cost)
     suggested_notional = target_risk_usdt / (effective_stop_pct / 100.0)
@@ -1160,6 +1318,7 @@ def full_entry_block_fa(r: Dict[str, Any]) -> Optional[List[str]]:
     else:
         badge = "⚪ ساختار/فیبو"
 
+    pillars = p.get("pillars") or {}
     lines = [
         "<b>%s</b> (قیمت: <code>%s</code>) | <b>%s</b> (%s) | %s"
         % (html.escape(r["symbol"]), fmt_price(r["price"]), side, how, html.escape(badge)),
@@ -1183,6 +1342,8 @@ def full_entry_block_fa(r: Dict[str, Any]) -> Optional[List[str]]:
         "• اهرم: <b>%.0fx</b> | حجم پیشنهادی: <b>%.2f</b> | ریسک حساب: %.2f%% (%.2f واحد)"
         % (lev, notional, actual_risk_pct, actual_risk_usdt)
     )
+    if pillars.get("summary_fa"):
+        lines.append("• امتیاز ۵ محوره: %s" % html.escape(pillars["summary_fa"]))
     lines.append("• تحلیل: %s" % html.escape(p["analysis_fa"]))
     lines.append("• وضعیت: %s" % html.escape(p["status"]))
     return lines
@@ -1215,8 +1376,10 @@ def coin_view_fa(r: Dict[str, Any]) -> str:
     ssl_txt = fmt_price(liq["ssl"]) + ("(EQL)" if liq["eql"] else "") if liq.get("ssl") else "-"
     plan = r.get("plan")
     if plan:
-        entry_txt = "%s ورود %s | SL %s | TP1 %s" % (
-            plan["side"], fmt_price(plan["entry"]), fmt_price(plan["sl"]), fmt_price(plan["tp1"])
+        sc = (plan.get("pillars") or {}).get("total_score")
+        sc_txt = " [امتیاز:%d]" % sc if sc is not None else ""
+        entry_txt = "%s ورود %s | SL %s | TP1 %s%s" % (
+            plan["side"], fmt_price(plan["entry"]), fmt_price(plan["sl"]), fmt_price(plan["tp1"]), sc_txt
         )
     else:
         entry_txt = "BSL:%s / SSL:%s" % (bsl_txt, ssl_txt)
@@ -1284,7 +1447,7 @@ def analyze_symbol(symbol: str) -> Dict[str, Any]:
     if abs(price - last_close) / last_close > 0.02:
         price = last_close
     prof = coin_volatility_profile(D, price)
-    plan = build_balanced_plan(D, price, prof)
+    plan = build_balanced_plan(D, price, prof, symbol=symbol)
     liq = ict_liquidity_pools(D["15m"], price)
     return {"symbol": symbol, "price": price, "D": D, "plan": plan, "liq": liq, "prof": prof}
 
