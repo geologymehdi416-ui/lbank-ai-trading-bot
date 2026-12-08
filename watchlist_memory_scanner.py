@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import logging
 import math
 import os
 import sys
@@ -43,6 +44,8 @@ from signal_scanner import (
     to_plain,
     write_report_file,
 )
+
+log = logging.getLogger("watchlist_memory_scanner")
 
 DEFAULT_MEMORY_FILE = os.getenv("WATCHLIST_MEMORY_FILE", "watchlist_memory.json")
 DEFAULT_WATCHLIST = os.getenv(
@@ -81,6 +84,9 @@ def load_memory(path: str) -> Dict[str, Any]:
 
 
 def save_memory(path: str, memory: Dict[str, Any]) -> None:
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
     tmp_path = path + ".tmp"
     with open(tmp_path, "w", encoding="utf-8") as f:
         json.dump(memory, f, ensure_ascii=False, indent=2)
@@ -96,7 +102,7 @@ def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Can
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.1"})
+            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.2"})
             with urllib.request.urlopen(req, timeout=8.0) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             rows_raw = payload.get("data") if isinstance(payload, dict) else payload
@@ -126,13 +132,13 @@ def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Can
 def _analyze_with_futures_preference(symbol: str) -> Dict[str, Any]:
     """
     Fetches LBank futures klines across 4h/1h/15m/5m with strict consistency;
-    falls back to analyze_symbol if futures klines are incomplete.
+    falls back to analyze_symbol only if futures klines are incomplete or inconsistent.
     """
     f_candles: Dict[str, Optional[Candles]] = {
         tf: _fetch_futures_klines(symbol, tf) for tf in ("4h", "1h", "15m", "5m")
     }
-    base_raw = analyze_symbol(symbol)
     if not all(f_candles.values()):
+        base_raw = analyze_symbol(symbol)
         base_raw["source"] = "اسکنر پایه (LBank)"
         return base_raw
 
@@ -140,8 +146,8 @@ def _analyze_with_futures_preference(symbol: str) -> Dict[str, Any]:
     price = float(D["5m"]["close"])
     close_15m = float(D["15m"]["close"])
 
-    # Guard against mismatched candle feeds between 5m and 15m
     if not _finite(price) or price <= 0 or abs(price - close_15m) / max(close_15m, 1e-12) > 0.03:
+        base_raw = analyze_symbol(symbol)
         base_raw["source"] = "اسکنر پایه (LBank)"
         return base_raw
 
@@ -151,7 +157,7 @@ def _analyze_with_futures_preference(symbol: str) -> Dict[str, Any]:
         "symbol": symbol,
         "price": price,
         "D": D,
-        "plan": base_raw.get("plan"),
+        "plan": None,
         "liq": liq,
         "prof": prof,
         "source": "فیوچرز LBank",
@@ -178,9 +184,6 @@ def _ema_slope_bias(closes: List[float], fast: int = 12, slow: int = 34) -> floa
 
 
 def _candle_momentum(D: Dict[str, Any]) -> float:
-    """
-    Combines 5m/15m candle strength/close-position with EMA trend structure.
-    """
     score = 0.0
     for tf_name, weight in (("5m", 1.2), ("15m", 1.8)):
         d = D.get(tf_name)
@@ -312,22 +315,16 @@ def _valid_entry_geometry(side: str, price: float, entry: float, sl: float, tp1:
     if abs(entry - price) / price * 100.0 > MAX_ENTRY_DIST_PCT:
         return False
     if side == "SHORT":
-        # Short entry should not be placed far below current market price
         if entry < price * 0.996:
             return False
         return sl > entry and tp1 < entry
     else:
-        # Long entry should not be placed far above current market price
         if entry > price * 1.004:
             return False
         return sl < entry and tp1 > entry
 
 
 def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """
-    Disciplined trader filter: returns a setup only when direction, momentum,
-    zone geometry, and net R:R are all coherent.
-    """
     D = raw["D"]
     price = float(raw["price"])
     if not _finite(price) or price <= 0:
@@ -373,12 +370,11 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not desired_side:
         return None
 
-    # Penalize chasing LONG deep in extreme premium (>78%) or SHORT deep in extreme discount (<22%)
     if pd_ and _finite(pd_.get("pos")):
         pos = float(pd_["pos"])
-        if desired_side == "LONG" and pos > 78.0 and not (sweep_obj := detect_sweep(D["15m"], "LONG", 24, pen)):
+        if desired_side == "LONG" and pos > 78.0 and not detect_sweep(D["15m"], "LONG", 24, pen):
             return None
-        if desired_side == "SHORT" and pos < 22.0 and not (sweep_obj := detect_sweep(D["15m"], "SHORT", 24, pen)):
+        if desired_side == "SHORT" and pos < 22.0 and not detect_sweep(D["15m"], "SHORT", 24, pen):
             return None
 
     sweep_obj = detect_sweep(D["15m"], desired_side, 24, pen) or detect_sweep(
@@ -434,7 +430,6 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         entry = price
         if zone:
             z_mid = (float(zone["bottom"]) + float(zone["top"])) / 2.0
-            # For SHORT pullback entry, prefer a valid zone at or slightly above current price
             if z_mid >= price * 0.999 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
                 w_zone = 0.35 if mom <= -2.5 else 0.55
                 entry = max(price, (1.0 - w_zone) * price + w_zone * z_mid)
@@ -449,7 +444,6 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         entry = price
         if zone:
             z_mid = (float(zone["bottom"]) + float(zone["top"])) / 2.0
-            # For LONG pullback entry, prefer a valid zone at or slightly below current price
             if z_mid <= price * 1.001 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
                 w_zone = 0.35 if mom >= 2.5 else 0.55
                 entry = min(price, (1.0 - w_zone) * price + w_zone * z_mid)
@@ -608,7 +602,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--memory-file", default=DEFAULT_MEMORY_FILE)
     ap.add_argument("--only-changed", action="store_true", help="Report only symbols with changes")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.verbose else logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
 
     memory = load_memory(args.memory_file)
     stored_symbols: Dict[str, Any] = memory.setdefault("symbols", {})
@@ -631,6 +631,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             analyzed_items.append({"prev": prev, "curr": curr, "changes": changes})
             stored_symbols[sym] = curr
         except Exception as exc:
+            log.exception("failed analyzing %s", sym)
             analyzed_items.append(
                 {
                     "prev": stored_symbols.get(sym),
@@ -650,16 +651,27 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     report = format_memory_report(analyzed_items, only_changed=args.only_changed)
     outbox: List[str] = []
+    for chunk in split_message(report):
+        outbox.append(to_plain(chunk))
+    write_report_file(outbox)
+
     if args.dry_run:
         for chunk in split_message(report):
             print(chunk)
-            outbox.append(to_plain(chunk))
-    else:
-        send_telegram(report)
-        for chunk in split_message(report):
-            outbox.append(to_plain(chunk))
+        return 0
 
-    write_report_file(outbox)
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat:
+        log.warning("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is missing; skipping direct send")
+        return 0
+
+    sent = send_telegram(report)
+    if not sent:
+        log.error("send_telegram returned False")
+        return 1
+
+    log.info("Telegram memory report sent successfully")
     return 0
 
 
