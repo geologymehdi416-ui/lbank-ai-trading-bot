@@ -51,11 +51,19 @@ REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.18)
 MIN_SEND_INTERVAL_SEC = _env_float("MIN_SEND_INTERVAL_SEC", 3600.0)
 SEND_STATE_FILE = os.getenv("SEND_STATE_FILE", ".last_send_state.json")
 
+# Avoid duplicate Telegram sends when workflow step already sends report.txt
+ALLOW_DIRECT_TELEGRAM = os.getenv("TELEGRAM_SEND_FROM_SCANNER", "0").strip().lower() in (
+    "1",
+    "true",
+    "yes",
+)
+
 MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 2.5)
 MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 3.0)
 MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.30)
 MIN_CANDLES = 80
 MIN_AVG_VOL_15M = _env_float("MIN_AVG_VOL_15M", 0.0)
+MIN_QUALITY_SCORE = _env_float("MIN_QUALITY_SCORE", 0.0)
 
 FEE_PCT = _env_float("FEE_PCT", 0.06)
 MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.20)
@@ -116,7 +124,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-fib-sniper/6.3", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-fib-sniper/6.4", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -1210,6 +1218,9 @@ def build_balanced_plan(
         + int(round(rr1 * 10))
     )
 
+    if MIN_QUALITY_SCORE > 0 and quality_score < MIN_QUALITY_SCORE:
+        return None
+
     return {
         "side": side,
         "entry": entry,
@@ -1553,6 +1564,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         if args.dry_run:
             print(t)
             return True
+        if not ALLOW_DIRECT_TELEGRAM:
+            log.info("direct telegram send from scanner disabled; report written for workflow")
+            return False
         if not can_send:
             log.info("skipping telegram send; %.0fs remaining until next 1h slot", rem_sec)
             return False
