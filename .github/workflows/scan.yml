@@ -1,16 +1,15 @@
-name: LBank Futures Smart Scanner
+name: Hourly Signal Scanner
 
 on:
   workflow_dispatch:
-
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "0 * * * *"
 
 permissions:
   contents: write
 
 concurrency:
-  group: lbank-market-data-writer
+  group: signal-scanner-hourly-sync
   cancel-in-progress: false
 
 jobs:
@@ -36,252 +35,61 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Sync with remote
+      - name: Sync repository before run
         run: |
           set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
           git fetch origin "${GITHUB_REF_NAME}"
           git rebase "origin/${GITHUB_REF_NAME}"
 
-      - name: Collect LBank Futures prices
-        run: |
-          set -e
-          python -u collector.py
-
-      - name: Run smart scanner
-        id: scanner
-        env:
-          REPORT_FILE: report.txt
-        shell: bash
-        run: |
-          set -uo pipefail
-
-          echo "Starting signal_scanner.py"
-          echo "Working directory: $(pwd)"
-
-          # Keep the scanner's complete console output for diagnostics.
-          set +e
-          python -u signal_scanner.py 2>&1 | tee scanner_output.log
-          scanner_status=${PIPESTATUS[0]}
-          set -e
-
-          echo "exit_code=${scanner_status}" >> "$GITHUB_OUTPUT"
-          echo "Scanner exit code: ${scanner_status}"
-
-          # The scanner normally writes report.txt itself. If it exits early
-          # before that point, create a diagnostic report so Telegram still
-          # receives the actual failure information rather than failing with
-          # "report.txt was not generated".
-          if [ ! -s report.txt ]; then
-            echo "report.txt is missing or empty; creating diagnostic report."
-            {
-              echo "LBank Smart Scanner - execution report"
-              echo
-              echo "Scanner did not produce its normal report."
-              echo "Exit code: ${scanner_status}"
-              echo
-              echo "Last scanner output:"
-              tail -n 180 scanner_output.log 2>/dev/null || true
-            } > report.txt
-          elif [ "${scanner_status}" -ne 0 ]; then
-            {
-              echo
-              echo
-              echo "WARNING: Scanner exited with code ${scanner_status}."
-              echo "Last scanner output:"
-              tail -n 100 scanner_output.log 2>/dev/null || true
-            } >> report.txt
-          fi
-
-          echo "Generated report:"
-          ls -lh report.txt
-          wc -c report.txt
-
-      - name: Send Telegram report
-        if: always()
+      - name: Run signal scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_SEND_FROM_SCANNER: "1"
+          MIN_SEND_INTERVAL_SEC: "3600"
+          SEND_STATE_FILE: .last_send_state.json
           REPORT_FILE: report.txt
         run: |
-          python - <<'PY'
-          import os
-          import random
-          import time
-          from pathlib import Path
+          set -e
+          python -u signal_scanner.py -v
 
-          import requests
-
-          token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-          chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-          report_file = Path(os.environ.get("REPORT_FILE", "report.txt"))
-
-          if not token or not chat_id:
-              raise RuntimeError(
-                  "Telegram secrets are missing. Add TELEGRAM_BOT_TOKEN "
-                  "and TELEGRAM_CHAT_ID in repository Actions secrets."
-              )
-
-          if not report_file.is_file():
-              raise RuntimeError(
-                  f"Report file does not exist: {report_file.resolve()}"
-              )
-
-          report = report_file.read_text(encoding="utf-8").strip()
-          if not report:
-              raise RuntimeError("Telegram report is empty.")
-
-          # Telegram sendMessage limit is 4096 characters. Use a margin
-          # and split even unusually long individual lines safely.
-          max_length = 3800
-          chunks = []
-          current = ""
-
-          for original_line in report.splitlines():
-              line = original_line
-              while len(line) > max_length:
-                  if current:
-                      chunks.append(current)
-                      current = ""
-                  chunks.append(line[:max_length])
-                  line = line[max_length:]
-
-              candidate = current + "\n" + line if current else line
-              if len(candidate) > max_length:
-                  if current:
-                      chunks.append(current)
-                  current = line
-              else:
-                  current = candidate
-
-          if current:
-              chunks.append(current)
-
-          url = f"https://api.telegram.org/bot{token}/sendMessage"
-
-          for index, chunk in enumerate(chunks, start=1):
-              prefix = (
-                  f"📨 بخش {index}/{len(chunks)}\n\n"
-                  if len(chunks) > 1 else ""
-              )
-              payload = {
-                  "chat_id": chat_id,
-                  "text": prefix + chunk,
-                  "disable_web_page_preview": True,
-              }
-
-              sent = False
-              for attempt in range(1, 6):
-                  try:
-                      response = requests.post(
-                          url,
-                          json=payload,
-                          timeout=30,
-                      )
-
-                      # Telegram may return HTTP 429 with retry_after.
-                      if response.status_code == 429:
-                          try:
-                              retry_after = int(
-                                  response.json().get("parameters", {}).get(
-                                      "retry_after", 5
-                                  )
-                              )
-                          except (ValueError, TypeError):
-                              retry_after = 5
-
-                          if attempt < 5:
-                              print(
-                                  f"Telegram rate limit; waiting "
-                                  f"{retry_after}s (attempt {attempt}/5)"
-                              )
-                              time.sleep(retry_after)
-                              continue
-
-                      response.raise_for_status()
-                      result = response.json()
-
-                      if not result.get("ok"):
-                          raise RuntimeError(
-                              f"Telegram API rejected message: {result}"
-                          )
-
-                      sent = True
-                      break
-
-                  except (requests.exceptions.RequestException, RuntimeError) as exc:
-                      print(f"Telegram attempt {attempt}/5 failed: {exc}")
-                      if attempt < 5:
-                          time.sleep(3 * attempt + random.random())
-
-              if not sent:
-                  raise RuntimeError(
-                      f"Telegram message {index}/{len(chunks)} failed "
-                      "after 5 attempts."
-                  )
-
-              print(f"Telegram message {index}/{len(chunks)} sent.")
-              time.sleep(1)
-
-          print(f"Successfully sent {len(chunks)} Telegram message(s).")
-          PY
-
-      - name: Commit and push market data
+      - name: Save send state safely
         if: always()
         run: |
           set -e
-
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Persist only scanner/collector state and logs, not temporary
-          # Telegram reports or diagnostic console output.
-          for f in \
-            data/prices.jsonl \
-            plans_state.json \
-            signals_log.csv \
-            scan_log.csv \
-            signal_state.json; do
-            if [ -f "$f" ]; then
-              git add "$f"
-            fi
-          done
+          if [ -f ".last_send_state.json" ]; then
+            git add .last_send_state.json
+          fi
 
           if git diff --cached --quiet; then
-            echo "No market data or scanner state changes."
+            echo "No send state changes."
             exit 0
           fi
 
-          git commit -m "Update LBank market data and scanner state"
+          git commit -m "chore: update last send state"
 
           for attempt in 1 2 3 4 5; do
-            echo "Push attempt: ${attempt}"
-
             git fetch origin "${GITHUB_REF_NAME}"
-
             if ! git rebase "origin/${GITHUB_REF_NAME}"; then
-              echo "Rebase conflict detected."
               git rebase --abort || true
-              echo "Manual inspection required. No force push attempted."
-              exit 1
+              git fetch origin "${GITHUB_REF_NAME}"
+              if git ls-tree -r --name-only "origin/${GITHUB_REF_NAME}" | grep -qx ".last_send_state.json"; then
+                git checkout "origin/${GITHUB_REF_NAME}" -- .last_send_state.json
+              fi
+              git add .last_send_state.json || true
+              git commit --amend -m "chore: update last send state" || true
             fi
 
             if git push origin "HEAD:${GITHUB_REF_NAME}"; then
-              echo "Market data and scanner state successfully pushed."
+              echo "Pushed send state cleanly."
               exit 0
             fi
-
             sleep 3
           done
 
-          echo "Push failed after 5 attempts."
-          exit 1
-
-      - name: Mark scan as failed when scanner returned an error
-        if: always() && steps.scanner.outputs.exit_code != '0'
-        run: |
-          echo "The scanner returned exit code: ${{ steps.scanner.outputs.exit_code }}"
-          echo "The diagnostic report was sent to Telegram, if Telegram delivery succeeded."
           exit 1
