@@ -1,20 +1,21 @@
-name: Watchlist Memory Scanner
+name: Watchlist Hourly Report
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "0 * * * *"
 
 permissions:
   contents: write
 
+concurrency:
+  group: watchlist-hourly-sync
+  cancel-in-progress: false
+
 jobs:
-  watchlist:
+  run-watchlist:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    concurrency:
-      group: lbank-watchlist-sync-${{ github.ref }}
-      cancel-in-progress: false
 
     steps:
       - name: Checkout repository
@@ -34,7 +35,7 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Sync with remote
+      - name: Sync repository before run
         run: |
           set -e
           git config user.name "github-actions[bot]"
@@ -42,65 +43,53 @@ jobs:
           git fetch origin "${GITHUB_REF_NAME}"
           git rebase "origin/${GITHUB_REF_NAME}"
 
-      - name: Run watchlist memory scanner
+      - name: Run scanner and send Telegram
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TELEGRAM_SEND_FROM_SCANNER: "1"
+          FORCE_SEND: "1"
           WATCHLIST_MEMORY_FILE: watchlist_memory.json
-          SEND_STATE_FILE: .last_send_state.json
-          MIN_SEND_INTERVAL_SEC: "3600"
           REPORT_FILE: report.txt
         run: |
           set -e
           python -u watchlist_memory_scanner.py -v
 
-      - name: Commit and push watchlist memory
+      - name: Save memory file safely
         if: always()
         run: |
           set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          for f in watchlist_memory.json .last_send_state.json; do
-            if [ -f "$f" ]; then
-              git add "$f"
-            fi
-          done
+          if [ -f "watchlist_memory.json" ]; then
+            git add watchlist_memory.json
+          fi
 
           if git diff --cached --quiet; then
-            echo "No changes to watchlist memory or send state."
+            echo "No changes to save."
             exit 0
           fi
 
           git commit -m "chore: update watchlist memory"
 
           for attempt in 1 2 3 4 5; do
-            echo "Push attempt $attempt..."
             git fetch origin "${GITHUB_REF_NAME}"
             if ! git rebase "origin/${GITHUB_REF_NAME}"; then
-              echo "Rebase conflict detected; resetting conflicted state files to remote and re-applying."
               git rebase --abort || true
               git fetch origin "${GITHUB_REF_NAME}"
-              for f in watchlist_memory.json .last_send_state.json; do
-                if git ls-tree -r --name-only "origin/${GITHUB_REF_NAME}" | grep -qx "$f"; then
-                  git checkout "origin/${GITHUB_REF_NAME}" -- "$f"
-                fi
-              done
-              python -u watchlist_memory_scanner.py --dry-run -v >/dev/null || true
-              for f in watchlist_memory.json .last_send_state.json; do
-                if [ -f "$f" ]; then
-                  git add "$f"
-                fi
-              done
+              if git ls-tree -r --name-only "origin/${GITHUB_REF_NAME}" | grep -qx "watchlist_memory.json"; then
+                git checkout "origin/${GITHUB_REF_NAME}" -- watchlist_memory.json
+              fi
+              git add watchlist_memory.json || true
               git commit --amend -m "chore: update watchlist memory" || true
             fi
 
             if git push origin "HEAD:${GITHUB_REF_NAME}"; then
-              echo "Successfully pushed watchlist memory."
+              echo "Pushed cleanly."
               exit 0
             fi
             sleep 3
           done
 
-          echo "Failed to push watchlist memory after 5 attempts."
           exit 1
