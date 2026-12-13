@@ -15,6 +15,7 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -41,7 +42,6 @@ from signal_scanner import (
     premium_discount,
     send_telegram,
     split_message,
-    to_plain,
     write_report_file,
 )
 
@@ -61,6 +61,10 @@ FUTURES_TF_MAP = {
     "1h": ("1h", 3600),
     "4h": ("4h", 14400),
 }
+
+
+def to_plain(text: str) -> str:
+    return html.unescape(re.sub(r"<[^>]+>", "", text))
 
 
 def _finite(val: Any) -> bool:
