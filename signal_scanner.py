@@ -4,8 +4,8 @@
 signal_scanner.py
 -----------------
 Sniper Fibonacci, ICT Liquidity (BSL/SSL, Sweep, MSS, OB/FVG) &
-5-pillar scanner with LBank + KuCoin fallback, controlled Telegram
-delivery, and setup journal integration.
+5-pillar scanner with multi-source kline fallback, detailed error logging,
+controlled Telegram delivery, and setup journal integration.
 """
 from __future__ import annotations
 
@@ -58,6 +58,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
 LBANK_SPOT_BASE = os.getenv("LBANK_SPOT_BASE_URL", "https://api.lbank.info").rstrip("/")
 LBANK_FUTURES_BASE = os.getenv("LBANK_FUTURES_BASE_URL", "https://lbkperp.lbank.com").rstrip("/")
 KUCOIN_BASE = os.getenv("KUCOIN_BASE_URL", "https://api.kucoin.com").rstrip("/")
+CRYPTOCOMPARE_BASE = os.getenv("CRYPTOCOMPARE_BASE_URL", "https://min-api.cryptocompare.com").rstrip("/")
 
 DEFAULT_SYMBOLS = os.getenv(
     "SYMBOLS",
@@ -75,7 +76,7 @@ MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 2.5)
 MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.35)
 MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 4.50)
 MAX_SETUPS_IN_REPORT = _env_int("MAX_SETUPS_IN_REPORT", 8)
-REQUEST_INTERVAL_SEC = _env_float("REQUEST_INTERVAL_SEC", 0.12)
+REQUEST_INTERVAL_SEC = _env_float("REQUEST_INTERVAL_SEC", 0.10)
 
 MIN_SEND_INTERVAL_SEC = _env_float("MIN_SEND_INTERVAL_SEC", 3600.0)
 SEND_STATE_FILE = os.getenv("SEND_STATE_FILE", ".last_send_state.json")
@@ -142,10 +143,13 @@ def _pace_request() -> None:
 def http_json(
     url: str,
     body: Optional[Dict[str, Any]] = None,
-    timeout: float = 12.0,
+    timeout: float = 15.0,
 ) -> Any:
     _pace_request()
-    headers = {"User-Agent": "Mozilla/5.0 sniper-ict-scanner/3.4"}
+    headers = {
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+    }
     data: Optional[bytes] = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -166,36 +170,79 @@ def normalize_symbol(sym: str) -> str:
     return s
 
 
-def _parse_klines_payload(payload: Any, interval_sec: int, reverse_order: bool = False) -> Optional[Candles]:
-    rows_raw = payload.get("data") if isinstance(payload, dict) else payload
+def _base_asset(symbol: str) -> str:
+    return symbol.split("_", 1)[0].upper()
+
+
+def _parse_klines_payload(
+    payload: Any,
+    interval_sec: int,
+    reverse_order: bool = False,
+    source_kind: str = "standard",
+) -> Optional[Candles]:
+    if source_kind == "cryptocompare":
+        data_obj = payload.get("Data") if isinstance(payload, dict) else None
+        rows_raw = data_obj.get("Data") if isinstance(data_obj, dict) else None
+    else:
+        rows_raw = payload.get("data") if isinstance(payload, dict) else payload
+
     if not isinstance(rows_raw, list) or not rows_raw:
         return None
     if reverse_order:
         rows_raw = list(reversed(rows_raw))
+
     parsed: Dict[int, Tuple[int, float, float, float, float, float]] = {}
     for r in rows_raw:
-        if not isinstance(r, (list, tuple)) or len(r) < 6:
-            continue
         try:
-            ts = int(float(r[0]))
-            if ts > 10**11:
-                ts //= 1000
-            # KuCoin kline format: [time, open, close, high, low, volume, turnover]
-            if reverse_order and len(r) >= 5:
-                o, c, h, l, v = (float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]))
+            if source_kind == "cryptocompare" and isinstance(r, dict):
+                ts = int(float(r.get("time", 0)))
+                o = float(r.get("open", 0))
+                h = float(r.get("high", 0))
+                l = float(r.get("low", 0))
+                c = float(r.get("close", 0))
+                v = float(r.get("volumeto", r.get("volumefrom", 0)) or 0)
+            elif isinstance(r, (list, tuple)) and len(r) >= 6:
+                ts = int(float(r[0]))
+                if ts > 10**11:
+                    ts //= 1000
+                if reverse_order:
+                    # KuCoin format: [time, open, close, high, low, volume, turnover]
+                    o, c, h, l, v = (float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]))
+                else:
+                    o, h, l, c, v = (float(x) for x in r[1:6])
             else:
-                o, h, l, c, v = (float(x) for x in r[1:6])
+                continue
         except (ValueError, TypeError):
             continue
-        if min(o, h, l, c) <= 0 or h < l or v < 0:
+
+        if ts <= 0 or min(o, h, l, c) <= 0 or h < l or v < 0:
             continue
         parsed[ts] = (ts, o, h, l, c, v)
+
     rows = [parsed[k] for k in sorted(parsed)]
     if rows and rows[-1][0] + interval_sec > time.time():
         rows.pop()
     if len(rows) < 60:
         return None
     return Candles(rows)
+
+
+def _cc_url_for_tf(base: str, tf: str, size: int) -> str:
+    if tf == "5m":
+        return "%s/data/v2/histominute?fsym=%s&tsym=USD&limit=%d&aggregate=5" % (
+            CRYPTOCOMPARE_BASE, urllib.parse.quote(base), size * 5 + 20
+        )
+    if tf == "15m":
+        return "%s/data/v2/histominute?fsym=%s&tsym=USD&limit=%d&aggregate=15" % (
+            CRYPTOCOMPARE_BASE, urllib.parse.quote(base), size * 15 + 30
+        )
+    if tf == "4h":
+        return "%s/data/v2/histohour?fsym=%s&tsym=USD&limit=%d&aggregate=4" % (
+            CRYPTOCOMPARE_BASE, urllib.parse.quote(base), size * 4 + 20
+        )
+    return "%s/data/v2/histohour?fsym=%s&tsym=USD&limit=%d&aggregate=1" % (
+        CRYPTOCOMPARE_BASE, urllib.parse.quote(base), size + 20
+    )
 
 
 def fetch_klines(symbol: str, tf: str, size: int = 200) -> Candles:
@@ -205,45 +252,55 @@ def fetch_klines(symbol: str, tf: str, size: int = 200) -> Candles:
     spot_sym = symbol.lower()
     contract = symbol.replace("_", "").lower()
     kc_sym = symbol.replace("_", "-")
+    base = _base_asset(symbol)
     now_s = int(time.time())
-    start_s = now_s - (size + 25) * sec
+    start_s = now_s - (size + 40) * sec
 
-    candidates: List[Tuple[str, bool]] = [
-        ("%s/v2/kline.do?symbol=%s&type=%s&size=%d" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(lb_tf), size), False),
-        ("%s/v1/kline.do?symbol=%s&type=%s&size=%d" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(lb_tf), size), False),
-        ("%s/fapi/v1/klines?symbol=%s&interval=%s&limit=%d" % (LBANK_FUTURES_BASE, urllib.parse.quote(contract), urllib.parse.quote(tf), size), False),
+    candidates: List[Tuple[str, bool, str]] = [
+        ("%s/v2/kline.do?symbol=%s&type=%s&size=%d" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(lb_tf), size), False, "standard"),
+        ("%s/v1/kline.do?symbol=%s&type=%s&size=%d" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(lb_tf), size), False, "standard"),
+        ("%s/fapi/v1/klines?symbol=%s&interval=%s&limit=%d" % (LBANK_FUTURES_BASE, urllib.parse.quote(contract), urllib.parse.quote(tf), size), False, "standard"),
         (
             "%s/api/v1/market/candles?type=%s&symbol=%s&startAt=%d&endAt=%d"
             % (KUCOIN_BASE, urllib.parse.quote(kc_tf), urllib.parse.quote(kc_sym), start_s, now_s),
             True,
+            "standard",
         ),
+        (_cc_url_for_tf(base, tf, size), False, "cryptocompare"),
     ]
-    last_err: Optional[Exception] = None
-    for url, rev in candidates:
+    errs: List[str] = []
+    for url, rev, kind in candidates:
         try:
             payload = http_json(url)
-            cs = _parse_klines_payload(payload, sec, reverse_order=rev)
+            cs = _parse_klines_payload(payload, sec, reverse_order=rev, source_kind=kind)
             if cs is not None:
                 return cs
+            errs.append("empty/short data from %s" % url.split("?")[0])
         except ScanError as e:
-            last_err = e
-    raise ScanError("No klines for %s (%s): %s" % (symbol, tf, last_err))
+            errs.append(str(e))
+    raise ScanError("No klines for %s (%s) -> %s" % (symbol, tf, " | ".join(errs[-2:])))
 
 
 def fetch_price(symbol: str) -> Optional[float]:
     spot_sym = symbol.lower()
     contract = symbol.replace("_", "").lower()
     kc_sym = symbol.replace("_", "-")
+    base = _base_asset(symbol)
     endpoints = [
         "%s/v2/ticker/price.do?symbol=%s" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym)),
         "%s/v1/ticker.do?symbol=%s" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym)),
         "%s/fapi/v1/ticker/price?symbol=%s" % (LBANK_FUTURES_BASE, urllib.parse.quote(contract)),
         "%s/api/v1/market/orderbook/level1?symbol=%s" % (KUCOIN_BASE, urllib.parse.quote(kc_sym)),
+        "%s/data/price?fsym=%s&tsyms=USD" % (CRYPTOCOMPARE_BASE, urllib.parse.quote(base)),
     ]
     for url in endpoints:
         try:
             payload = http_json(url)
             if isinstance(payload, dict):
+                if "USD" in payload and payload["USD"] is not None:
+                    val = float(payload["USD"])
+                    if math.isfinite(val) and val > 0:
+                        return val
                 data = payload.get("data", payload)
                 if isinstance(data, list) and data:
                     data = data[0]
