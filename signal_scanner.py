@@ -57,11 +57,9 @@ TARGET_LEVERAGE = _env_float("TARGET_LEVERAGE", _env_float("DEFAULT_LEVERAGE", 5
 MAX_LEVERAGE = _env_float("MAX_LEVERAGE", 10.0)
 REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.18)
 
-# 1 hour = 3600 seconds between Telegram dispatches
 MIN_SEND_INTERVAL_SEC = _env_float("MIN_SEND_INTERVAL_SEC", 3600.0)
 SEND_STATE_FILE = os.getenv("SEND_STATE_FILE", ".last_send_state.json")
 
-# Avoid duplicate Telegram sends when workflow step already sends report.txt
 ALLOW_DIRECT_TELEGRAM = os.getenv("TELEGRAM_SEND_FROM_SCANNER", "0").strip().lower() in (
     "1",
     "true",
@@ -129,12 +127,12 @@ def http_json(
     params: Optional[Dict[str, Any]] = None,
     body: Optional[Dict[str, Any]] = None,
     retries: int = 3,
-    timeout: float = 8.0,
+    timeout: float = 10.0,
 ) -> Any:
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-fib-sniper/6.4", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-fib-sniper/6.5", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -1127,6 +1125,11 @@ def build_balanced_plan(
     if not side:
         side = "LONG" if mom >= 0 else "SHORT"
 
+    if side == "SHORT" and mom >= 2.5:
+        return None
+    if side == "LONG" and mom <= -2.5:
+        return None
+
     pen = prof["sweep_pen_atr"]
     buf_atr = prof["sl_buf_atr"]
     sweep_obj = detect_sweep(d15, side, 24, pen) or detect_sweep(D["5m"], side, 24, pen)
@@ -1555,19 +1558,23 @@ def send_telegram(text: str) -> bool:
     ok = True
     url = "https://api.telegram.org/bot%s/sendMessage" % token
     for chunk in split_message(text):
-        try:
-            resp = http_json(
-                url,
-                body={
-                    "chat_id": chat,
-                    "text": chunk,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": True,
-                },
-            )
-            if not isinstance(resp, dict) or not resp.get("ok"):
-                ok = False
-        except ScanError:
+        sent_chunk = False
+        for mode in ("HTML", None):
+            body: Dict[str, Any] = {
+                "chat_id": chat,
+                "text": chunk if mode == "HTML" else to_plain(chunk),
+                "disable_web_page_preview": True,
+            }
+            if mode:
+                body["parse_mode"] = mode
+            try:
+                resp = http_json(url, body=body, retries=4, timeout=30.0)
+                if isinstance(resp, dict) and resp.get("ok"):
+                    sent_chunk = True
+                    break
+            except ScanError as e:
+                log.warning("telegram send error (mode=%s): %s", mode, e)
+        if not sent_chunk:
             ok = False
     return ok
 
