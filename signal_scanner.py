@@ -55,8 +55,11 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
-LBANK_SPOT_BASE = os.getenv("LBANK_SPOT_BASE_URL", "https://api.lbkex.com").rstrip("/")
-LBANK_FUTURES_BASE = os.getenv("LBANK_FUTURES_BASE_URL", "https://fapi.lbkex.com").rstrip("/")
+LBANK_SPOT_BASE = os.getenv("LBANK_SPOT_BASE_URL", "https://api.lbank.info").rstrip("/")
+LBANK_FUTURES_BASE = os.getenv("LBANK_FUTURES_BASE_URL", "https://lbkperp.lbank.com").rstrip("/")
+
+SPOT_HOSTS = list(dict.fromkeys([LBANK_SPOT_BASE, "https://api.lbank.info", "https://api.lbkex.com"]))
+FUTURES_HOSTS = list(dict.fromkeys([LBANK_FUTURES_BASE, "https://lbkperp.lbank.com", "https://fapi.lbkex.com"]))
 
 DEFAULT_SYMBOLS = os.getenv(
     "SYMBOLS",
@@ -123,7 +126,7 @@ def http_json(
     timeout: float = 10.0,
 ) -> Any:
     _pace_request()
-    headers = {"User-Agent": "sniper-ict-scanner/3.0"}
+    headers = {"User-Agent": "sniper-ict-scanner/3.1"}
     data: Optional[bytes] = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -182,14 +185,26 @@ def fetch_klines(symbol: str, tf: str, size: int = 200) -> Candles:
     sec = TF_SEC_MAP.get(tf, 900)
     contract = symbol.replace("_", "").lower()
     spot_sym = symbol.lower()
-    candidates = [
-        "%s/fapi/v1/klines?symbol=%s&interval=%s&limit=%d"
-        % (LBANK_FUTURES_BASE, urllib.parse.quote(contract), urllib.parse.quote(tf), size),
-        "%s/fapi/v1/kline?symbol=%s&type=%s&size=%d"
-        % (LBANK_FUTURES_BASE, urllib.parse.quote(contract), urllib.parse.quote(tf), size),
-        "%s/v1/kline.do?symbol=%s&type=%s&size=%d"
-        % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(tf), size),
-    ]
+    candidates: List[str] = []
+    for fh in FUTURES_HOSTS:
+        candidates.append(
+            "%s/fapi/v1/klines?symbol=%s&interval=%s&limit=%d"
+            % (fh, urllib.parse.quote(contract), urllib.parse.quote(tf), size)
+        )
+        candidates.append(
+            "%s/fapi/v1/kline?symbol=%s&type=%s&size=%d"
+            % (fh, urllib.parse.quote(contract), urllib.parse.quote(tf), size)
+        )
+    for sh in SPOT_HOSTS:
+        candidates.append(
+            "%s/v2/kline.do?symbol=%s&type=%s&size=%d"
+            % (sh, urllib.parse.quote(spot_sym), urllib.parse.quote(tf), size)
+        )
+        candidates.append(
+            "%s/v1/kline.do?symbol=%s&type=%s&size=%d"
+            % (sh, urllib.parse.quote(spot_sym), urllib.parse.quote(tf), size)
+        )
+
     last_err: Optional[Exception] = None
     for url in candidates:
         try:
@@ -205,10 +220,13 @@ def fetch_klines(symbol: str, tf: str, size: int = 200) -> Candles:
 def fetch_price(symbol: str) -> Optional[float]:
     contract = symbol.replace("_", "").lower()
     spot_sym = symbol.lower()
-    endpoints = [
-        "%s/fapi/v1/ticker/price?symbol=%s" % (LBANK_FUTURES_BASE, urllib.parse.quote(contract)),
-        "%s/v1/ticker.do?symbol=%s" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym)),
-    ]
+    endpoints: List[str] = []
+    for fh in FUTURES_HOSTS:
+        endpoints.append("%s/fapi/v1/ticker/price?symbol=%s" % (fh, urllib.parse.quote(contract)))
+    for sh in SPOT_HOSTS:
+        endpoints.append("%s/v2/ticker/price.do?symbol=%s" % (sh, urllib.parse.quote(spot_sym)))
+        endpoints.append("%s/v1/ticker.do?symbol=%s" % (sh, urllib.parse.quote(spot_sym)))
+
     for url in endpoints:
         try:
             payload = http_json(url)
@@ -234,10 +252,14 @@ def fetch_price(symbol: str) -> Optional[float]:
 
 def fetch_pairs() -> List[str]:
     found: List[str] = []
-    for url in (
-        "%s/fapi/v1/ticker/price" % LBANK_FUTURES_BASE,
-        "%s/v1/accuracy.do" % LBANK_SPOT_BASE,
-    ):
+    urls: List[str] = []
+    for fh in FUTURES_HOSTS:
+        urls.append("%s/fapi/v1/ticker/price" % fh)
+    for sh in SPOT_HOSTS:
+        urls.append("%s/v2/currencyPairs.do" % sh)
+        urls.append("%s/v1/accuracy.do" % sh)
+
+    for url in urls:
         try:
             payload = http_json(url)
             rows = payload.get("data") if isinstance(payload, dict) else payload
