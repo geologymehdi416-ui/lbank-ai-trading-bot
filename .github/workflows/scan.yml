@@ -48,55 +48,45 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_SEND_FROM_SCANNER: "1"
-          FORCE_SEND: "1"
           MIN_SEND_INTERVAL_SEC: "3600"
           SEND_STATE_FILE: .last_send_state.json
-          SETUP_JOURNAL_FILE: setups_history.jsonl
           REPORT_FILE: report.txt
         run: |
           set -e
-          python -u signal_scanner.py -v --force-send
+          python -u signal_scanner.py -v
 
-      - name: Save send state and setup journal
+      - name: Save send state safely
         if: always()
         run: |
           set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          for f in .last_send_state.json setups_history.jsonl; do
-            if [ -f "$f" ]; then
-              git add "$f"
-            fi
-          done
+          if [ -f ".last_send_state.json" ]; then
+            git add .last_send_state.json
+          fi
 
           if git diff --cached --quiet; then
-            echo "No changes in send state or setups_history.jsonl."
+            echo "No send state changes."
             exit 0
           fi
 
-          git commit -m "chore: update send state and setup journal"
+          git commit -m "chore: update last send state"
 
           for attempt in 1 2 3 4 5; do
             git fetch origin "${GITHUB_REF_NAME}"
             if ! git rebase "origin/${GITHUB_REF_NAME}"; then
               git rebase --abort || true
               git fetch origin "${GITHUB_REF_NAME}"
-              for f in .last_send_state.json setups_history.jsonl; do
-                if git ls-tree -r --name-only "origin/${GITHUB_REF_NAME}" | grep -qx "$f"; then
-                  git checkout "origin/${GITHUB_REF_NAME}" -- "$f"
-                fi
-              done
-              for f in .last_send_state.json setups_history.jsonl; do
-                if [ -f "$f" ]; then
-                  git add "$f" || true
-                fi
-              done
-              git commit --amend -m "chore: update send state and setup journal" || true
+              if git ls-tree -r --name-only "origin/${GITHUB_REF_NAME}" | grep -qx ".last_send_state.json"; then
+                git checkout "origin/${GITHUB_REF_NAME}" -- .last_send_state.json
+              fi
+              git add .last_send_state.json || true
+              git commit --amend -m "chore: update last send state" || true
             fi
 
             if git push origin "HEAD:${GITHUB_REF_NAME}"; then
-              echo "Pushed cleanly."
+              echo "Pushed send state cleanly."
               exit 0
             fi
             sleep 3
