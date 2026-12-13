@@ -40,7 +40,6 @@ from signal_scanner import (
     normalize_symbol,
     pick_ict_zone,
     premium_discount,
-    send_telegram,
     split_message,
     write_report_file,
 )
@@ -65,6 +64,71 @@ FUTURES_TF_MAP = {
 
 def to_plain(text: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", text))
+
+
+def _post_telegram_chunk(
+    token: str,
+    chat: str,
+    text: str,
+    parse_mode: Optional[str] = "HTML",
+) -> bool:
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    payload: Dict[str, Any] = {
+        "chat_id": chat,
+        "text": text,
+        "disable_web_page_preview": True,
+    }
+    if parse_mode:
+        payload["parse_mode"] = parse_mode
+
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=data,
+        headers={"Content-Type": "application/json", "User-Agent": "watchlist-trader/2.4-lit"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=15.0) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and parsed.get("ok"):
+            return True
+        log.error("Telegram API rejected message (parse_mode=%s): %s", parse_mode, raw[:300])
+        return False
+    except urllib.error.HTTPError as exc:
+        err_body = ""
+        try:
+            err_body = exc.read().decode("utf-8", "replace")[:300]
+        except Exception:
+            pass
+        log.error(
+            "Telegram HTTPError %s (parse_mode=%s): %s",
+            exc.code,
+            parse_mode,
+            err_body or exc.reason,
+        )
+        return False
+    except Exception as exc:
+        log.error("Telegram network/request error (parse_mode=%s): %s", parse_mode, exc)
+        return False
+
+
+def send_telegram_report(report: str) -> bool:
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    if not token or not chat:
+        log.error("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is empty")
+        return False
+
+    chunks = split_message(report)
+    all_ok = True
+    for idx, chunk in enumerate(chunks, start=1):
+        if _post_telegram_chunk(token, chat, chunk, parse_mode="HTML"):
+            continue
+        log.warning("Retrying chunk %d/%d as plain text", idx, len(chunks))
+        if not _post_telegram_chunk(token, chat, to_plain(chunk), parse_mode=None):
+            all_ok = False
+    return all_ok
 
 
 def _finite(val: Any) -> bool:
@@ -434,7 +498,6 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not desired_side:
         return None
 
-    # جلوگیری از سیگنال خلاف مومنتوم شدید کوتاه‌مدت بدون سوئیپ/LIT هم‌جهت
     if desired_side == "SHORT" and mom >= 2.5 and not lit_short:
         return None
     if desired_side == "LONG" and mom <= -2.5 and not lit_long:
@@ -715,9 +778,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         log.warning("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is missing; skipping direct send")
         return 0
 
-    sent = send_telegram(report)
-    if not sent:
-        log.error("send_telegram returned False")
+    if not send_telegram_report(report):
+        log.error("send_telegram_report failed")
         return 1
 
     log.info("Telegram memory report sent successfully")
