@@ -4,7 +4,7 @@
 signal_scanner.py
 -----------------
 Sniper Fibonacci, ICT Liquidity (BSL/SSL, Sweep, MSS, OB/FVG) &
-5-pillar futures scanner with 1-hour controlled Telegram delivery
+5-pillar futures scanner with controlled Telegram delivery
 and setup journal integration.
 """
 from __future__ import annotations
@@ -123,7 +123,7 @@ def http_json(
     timeout: float = 10.0,
 ) -> Any:
     _pace_request()
-    headers = {"User-Agent": "sniper-ict-scanner/3.0"}
+    headers = {"User-Agent": "sniper-ict-scanner/3.1"}
     data: Optional[bytes] = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -406,7 +406,6 @@ def pick_ict_zone(
             continue
         for i in range(len(cs) - 2, max(1, len(cs) - 18), -1):
             if side == "SHORT":
-                # Bearish FVG or supply OB
                 if cs.l[i - 1] > cs.h[i + 1]:
                     bot, top = cs.h[i + 1], cs.l[i - 1]
                     if top >= price * 0.997:
@@ -416,7 +415,6 @@ def pick_ict_zone(
                     if top >= price * 0.997:
                         return {"tf": d["tf"], "kind": "5m OB" if d["tf"] == "5m" else "OB+FVG", "bottom": bot, "top": top}
             else:
-                # Bullish FVG or demand OB
                 if cs.h[i - 1] < cs.l[i + 1]:
                     bot, top = cs.h[i - 1], cs.l[i + 1]
                     if bot <= price * 1.003:
@@ -834,7 +832,7 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]]) 
             lines.append("%s: خطا در تحلیل" % html.escape(r["symbol"]))
 
     for sym, err in errors:
-        lines.append("❗ %s: %s" % (html.escape(sym), html.escape(err[:120])))
+        lines.append("❗ %s: %s" % (html.escape(sym), html.escape(err[:140])))
     return "\n".join(lines)
 
 
@@ -979,10 +977,11 @@ def main(argv: Optional[List[str]] = None) -> int:
         return sent
 
     if not results:
-        send(
+        err_msg = (
             "❗ <b>اسکن ناموفق بود</b>\n"
-            + "\n".join("%s: %s" % (html.escape(s), html.escape(e[:150])) for s, e in errors)
+            + "\n".join("%s: %s" % (html.escape(s), html.escape(e[:160])) for s, e in errors[:8])
         )
+        send(err_msg)
         write_report_file(outbox)
         return 1
 
