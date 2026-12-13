@@ -71,6 +71,8 @@ def _post_telegram_chunk(
     chat: str,
     text: str,
     parse_mode: Optional[str] = "HTML",
+    retries: int = 3,
+    timeout: float = 30.0,
 ) -> bool:
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload: Dict[str, Any] = {
@@ -85,32 +87,50 @@ def _post_telegram_chunk(
     req = urllib.request.Request(
         url,
         data=data,
-        headers={"Content-Type": "application/json", "User-Agent": "watchlist-trader/2.4-lit"},
+        headers={"Content-Type": "application/json", "User-Agent": "watchlist-trader/2.5-lit"},
     )
-    try:
-        with urllib.request.urlopen(req, timeout=15.0) as resp:
-            raw = resp.read().decode("utf-8", "replace")
-        parsed = json.loads(raw)
-        if isinstance(parsed, dict) and parsed.get("ok"):
-            return True
-        log.error("Telegram API rejected message (parse_mode=%s): %s", parse_mode, raw[:300])
-        return False
-    except urllib.error.HTTPError as exc:
-        err_body = ""
+    for attempt in range(1, retries + 1):
         try:
-            err_body = exc.read().decode("utf-8", "replace")[:300]
-        except Exception:
-            pass
-        log.error(
-            "Telegram HTTPError %s (parse_mode=%s): %s",
-            exc.code,
-            parse_mode,
-            err_body or exc.reason,
-        )
-        return False
-    except Exception as exc:
-        log.error("Telegram network/request error (parse_mode=%s): %s", parse_mode, exc)
-        return False
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict) and parsed.get("ok"):
+                return True
+            log.error(
+                "Telegram API rejected message (attempt %d/%d, parse_mode=%s): %s",
+                attempt,
+                retries,
+                parse_mode,
+                raw[:300],
+            )
+            return False
+        except urllib.error.HTTPError as exc:
+            err_body = ""
+            try:
+                err_body = exc.read().decode("utf-8", "replace")[:300]
+            except Exception:
+                pass
+            log.error(
+                "Telegram HTTPError %s (attempt %d/%d, parse_mode=%s): %s",
+                exc.code,
+                attempt,
+                retries,
+                parse_mode,
+                err_body or exc.reason,
+            )
+            if 400 <= exc.code < 500 and exc.code != 429:
+                return False
+        except Exception as exc:
+            log.error(
+                "Telegram network/request error (attempt %d/%d, parse_mode=%s): %s",
+                attempt,
+                retries,
+                parse_mode,
+                exc,
+            )
+        if attempt < retries:
+            time.sleep(2.0 * attempt)
+    return False
 
 
 def send_telegram_report(report: str) -> bool:
@@ -124,10 +144,14 @@ def send_telegram_report(report: str) -> bool:
     all_ok = True
     for idx, chunk in enumerate(chunks, start=1):
         if _post_telegram_chunk(token, chat, chunk, parse_mode="HTML"):
+            if idx < len(chunks):
+                time.sleep(0.8)
             continue
         log.warning("Retrying chunk %d/%d as plain text", idx, len(chunks))
         if not _post_telegram_chunk(token, chat, to_plain(chunk), parse_mode=None):
             all_ok = False
+        if idx < len(chunks):
+            time.sleep(0.8)
     return all_ok
 
 
@@ -170,7 +194,7 @@ def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Can
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.4-lit"})
+            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.5-lit"})
             with urllib.request.urlopen(req, timeout=8.0) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             rows_raw = payload.get("data") if isinstance(payload, dict) else payload
