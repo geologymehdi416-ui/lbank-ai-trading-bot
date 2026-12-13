@@ -48,13 +48,14 @@ jobs:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_SEND_FROM_SCANNER: "1"
+          FORCE_SEND: "1"
           MIN_SEND_INTERVAL_SEC: "3600"
           SEND_STATE_FILE: .last_send_state.json
           SETUP_JOURNAL_FILE: setups_history.jsonl
           REPORT_FILE: report.txt
         run: |
           set -e
-          python -u signal_scanner.py -v
+          python -u signal_scanner.py -v --force-send
 
       - name: Save send state and setup journal
         if: always()
