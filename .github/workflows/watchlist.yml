@@ -3,7 +3,7 @@ name: Watchlist Hourly Report
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 * * * *"
+    - cron: "5 * * * *"
 
 permissions:
   contents: write
@@ -37,11 +37,10 @@ jobs:
 
       - name: Sync repository before run
         run: |
-          set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin "${GITHUB_REF_NAME}"
-          git rebase "origin/${GITHUB_REF_NAME}"
+          git fetch origin "${GITHUB_REF_NAME}" || true
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || git rebase --abort || true
 
       - name: Run scanner and send Telegram
         env:
@@ -56,7 +55,7 @@ jobs:
           python -u watchlist_memory_scanner.py -v
 
       - name: Save memory file safely
-        if: always()
+        if: success()
         run: |
           set -e
           git config user.name "github-actions[bot]"
@@ -79,7 +78,7 @@ jobs:
               git rebase --abort || true
               git fetch origin "${GITHUB_REF_NAME}"
               if git ls-tree -r --name-only "origin/${GITHUB_REF_NAME}" | grep -qx "watchlist_memory.json"; then
-                git checkout "origin/${GITHUB_REF_NAME}" -- watchlist_memory.json
+                git checkout "origin/${GITHUB_REF_NAME}" -- watchlist_memory.json || true
               fi
               git add watchlist_memory.json || true
               git commit --amend -m "chore: update watchlist memory" || true
