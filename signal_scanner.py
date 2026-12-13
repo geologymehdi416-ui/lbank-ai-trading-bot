@@ -948,9 +948,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     errors: List[Tuple[str, str]] = []
     pairs = fetch_pairs()
     if pairs:
-        for sym in [x for x in symbols if x.lower() not in pairs]:
-            errors.append((sym, "جفت‌ارز در LBank پیدا نشد"))
-        symbols = [x for x in symbols if x.lower() in pairs]
+        pair_set = set()
+        for p in pairs:
+            pl = str(p).lower().strip()
+            if pl:
+                pair_set.add(pl)
+                pair_set.add(pl.replace("_", ""))
+
+        matched: List[str] = []
+        for x in symbols:
+            xl = x.lower()
+            if xl in pair_set or xl.replace("_", "") in pair_set:
+                matched.append(x)
+
+        if matched:
+            symbols = matched
 
     for sym in symbols:
         try:
