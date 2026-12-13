@@ -4,7 +4,7 @@
 signal_scanner.py
 -----------------
 Sniper Fibonacci, ICT Liquidity (BSL/SSL, Sweep, MSS, OB/FVG) &
-5-pillar futures scanner with controlled Telegram delivery
+5-pillar futures/market scanner with controlled Telegram delivery
 and setup journal integration.
 """
 from __future__ import annotations
@@ -55,8 +55,8 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
-LBANK_SPOT_BASE = os.getenv("LBANK_SPOT_BASE_URL", "https://api.lbkex.com").rstrip("/")
-LBANK_FUTURES_BASE = os.getenv("LBANK_FUTURES_BASE_URL", "https://fapi.lbkex.com").rstrip("/")
+LBANK_SPOT_BASE = os.getenv("LBANK_SPOT_BASE_URL", "https://api.lbank.info").rstrip("/")
+LBANK_FUTURES_BASE = os.getenv("LBANK_FUTURES_BASE_URL", "https://lbkperp.lbank.com").rstrip("/")
 
 DEFAULT_SYMBOLS = os.getenv(
     "SYMBOLS",
@@ -84,6 +84,20 @@ TREND_ARROW: Dict[str, str] = {
     "UP": "↑",
     "DOWN": "↓",
     "RANGE": "↔",
+}
+
+TF_SEC_MAP: Dict[str, int] = {
+    "5m": 300,
+    "15m": 900,
+    "1h": 3600,
+    "4h": 14400,
+}
+
+LBANK_SPOT_TF_MAP: Dict[str, str] = {
+    "5m": "minute5",
+    "15m": "minute15",
+    "1h": "hour1",
+    "4h": "hour4",
 }
 
 _LAST_REQ_TS = 0.0
@@ -123,7 +137,7 @@ def http_json(
     timeout: float = 12.0,
 ) -> Any:
     _pace_request()
-    headers = {"User-Agent": "Mozilla/5.0 sniper-ict-scanner/3.2"}
+    headers = {"User-Agent": "Mozilla/5.0 sniper-ict-scanner/3.3"}
     data: Optional[bytes] = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -170,25 +184,18 @@ def _parse_klines_payload(payload: Any, interval_sec: int) -> Optional[Candles]:
     return Candles(rows)
 
 
-TF_SEC_MAP: Dict[str, int] = {
-    "5m": 300,
-    "15m": 900,
-    "1h": 3600,
-    "4h": 14400,
-}
-
-
 def fetch_klines(symbol: str, tf: str, size: int = 200) -> Candles:
     sec = TF_SEC_MAP.get(tf, 900)
-    contract = symbol.replace("_", "").lower()
+    lb_tf = LBANK_SPOT_TF_MAP.get(tf, tf)
     spot_sym = symbol.lower()
+    contract = symbol.replace("_", "").lower()
     candidates = [
+        "%s/v2/kline.do?symbol=%s&type=%s&size=%d"
+        % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(lb_tf), size),
+        "%s/v1/kline.do?symbol=%s&type=%s&size=%d"
+        % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(lb_tf), size),
         "%s/fapi/v1/klines?symbol=%s&interval=%s&limit=%d"
         % (LBANK_FUTURES_BASE, urllib.parse.quote(contract), urllib.parse.quote(tf), size),
-        "%s/fapi/v1/kline?symbol=%s&type=%s&size=%d"
-        % (LBANK_FUTURES_BASE, urllib.parse.quote(contract), urllib.parse.quote(tf), size),
-        "%s/v1/kline.do?symbol=%s&type=%s&size=%d"
-        % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(tf), size),
     ]
     last_err: Optional[Exception] = None
     for url in candidates:
@@ -203,11 +210,13 @@ def fetch_klines(symbol: str, tf: str, size: int = 200) -> Candles:
 
 
 def fetch_price(symbol: str) -> Optional[float]:
-    contract = symbol.replace("_", "").lower()
     spot_sym = symbol.lower()
+    contract = symbol.replace("_", "").lower()
     endpoints = [
-        "%s/fapi/v1/ticker/price?symbol=%s" % (LBANK_FUTURES_BASE, urllib.parse.quote(contract)),
+        "%s/v2/ticker/price.do?symbol=%s" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym)),
+        "%s/v2/ticker.do?symbol=%s" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym)),
         "%s/v1/ticker.do?symbol=%s" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym)),
+        "%s/fapi/v1/ticker/price?symbol=%s" % (LBANK_FUTURES_BASE, urllib.parse.quote(contract)),
     ]
     for url in endpoints:
         try:
@@ -235,8 +244,9 @@ def fetch_price(symbol: str) -> Optional[float]:
 def fetch_pairs() -> List[str]:
     found: List[str] = []
     for url in (
-        "%s/fapi/v1/ticker/price" % LBANK_FUTURES_BASE,
+        "%s/v2/currencyPairs.do" % LBANK_SPOT_BASE,
         "%s/v1/accuracy.do" % LBANK_SPOT_BASE,
+        "%s/fapi/v1/ticker/price" % LBANK_FUTURES_BASE,
     ):
         try:
             payload = http_json(url)
