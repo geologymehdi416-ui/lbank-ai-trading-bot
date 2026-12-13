@@ -4,8 +4,8 @@
 signal_scanner.py
 -----------------
 Sniper Fibonacci, ICT Liquidity (BSL/SSL, Sweep, MSS, OB/FVG) &
-5-pillar futures/market scanner with controlled Telegram delivery
-and setup journal integration.
+5-pillar scanner with LBank + KuCoin fallback, controlled Telegram
+delivery, and setup journal integration.
 """
 from __future__ import annotations
 
@@ -57,6 +57,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
 
 LBANK_SPOT_BASE = os.getenv("LBANK_SPOT_BASE_URL", "https://api.lbank.info").rstrip("/")
 LBANK_FUTURES_BASE = os.getenv("LBANK_FUTURES_BASE_URL", "https://lbkperp.lbank.com").rstrip("/")
+KUCOIN_BASE = os.getenv("KUCOIN_BASE_URL", "https://api.kucoin.com").rstrip("/")
 
 DEFAULT_SYMBOLS = os.getenv(
     "SYMBOLS",
@@ -74,7 +75,7 @@ MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 2.5)
 MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.35)
 MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 4.50)
 MAX_SETUPS_IN_REPORT = _env_int("MAX_SETUPS_IN_REPORT", 8)
-REQUEST_INTERVAL_SEC = _env_float("REQUEST_INTERVAL_SEC", 0.15)
+REQUEST_INTERVAL_SEC = _env_float("REQUEST_INTERVAL_SEC", 0.12)
 
 MIN_SEND_INTERVAL_SEC = _env_float("MIN_SEND_INTERVAL_SEC", 3600.0)
 SEND_STATE_FILE = os.getenv("SEND_STATE_FILE", ".last_send_state.json")
@@ -98,6 +99,13 @@ LBANK_SPOT_TF_MAP: Dict[str, str] = {
     "15m": "minute15",
     "1h": "hour1",
     "4h": "hour4",
+}
+
+KUCOIN_TF_MAP: Dict[str, str] = {
+    "5m": "5min",
+    "15m": "15min",
+    "1h": "1hour",
+    "4h": "4hour",
 }
 
 _LAST_REQ_TS = 0.0
@@ -137,7 +145,7 @@ def http_json(
     timeout: float = 12.0,
 ) -> Any:
     _pace_request()
-    headers = {"User-Agent": "Mozilla/5.0 sniper-ict-scanner/3.3"}
+    headers = {"User-Agent": "Mozilla/5.0 sniper-ict-scanner/3.4"}
     data: Optional[bytes] = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -158,10 +166,12 @@ def normalize_symbol(sym: str) -> str:
     return s
 
 
-def _parse_klines_payload(payload: Any, interval_sec: int) -> Optional[Candles]:
+def _parse_klines_payload(payload: Any, interval_sec: int, reverse_order: bool = False) -> Optional[Candles]:
     rows_raw = payload.get("data") if isinstance(payload, dict) else payload
     if not isinstance(rows_raw, list) or not rows_raw:
         return None
+    if reverse_order:
+        rows_raw = list(reversed(rows_raw))
     parsed: Dict[int, Tuple[int, float, float, float, float, float]] = {}
     for r in rows_raw:
         if not isinstance(r, (list, tuple)) or len(r) < 6:
@@ -170,7 +180,11 @@ def _parse_klines_payload(payload: Any, interval_sec: int) -> Optional[Candles]:
             ts = int(float(r[0]))
             if ts > 10**11:
                 ts //= 1000
-            o, h, l, c, v = (float(x) for x in r[1:6])
+            # KuCoin kline format: [time, open, close, high, low, volume, turnover]
+            if reverse_order and len(r) >= 5:
+                o, c, h, l, v = (float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]))
+            else:
+                o, h, l, c, v = (float(x) for x in r[1:6])
         except (ValueError, TypeError):
             continue
         if min(o, h, l, c) <= 0 or h < l or v < 0:
@@ -187,21 +201,28 @@ def _parse_klines_payload(payload: Any, interval_sec: int) -> Optional[Candles]:
 def fetch_klines(symbol: str, tf: str, size: int = 200) -> Candles:
     sec = TF_SEC_MAP.get(tf, 900)
     lb_tf = LBANK_SPOT_TF_MAP.get(tf, tf)
+    kc_tf = KUCOIN_TF_MAP.get(tf, "15min")
     spot_sym = symbol.lower()
     contract = symbol.replace("_", "").lower()
-    candidates = [
-        "%s/v2/kline.do?symbol=%s&type=%s&size=%d"
-        % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(lb_tf), size),
-        "%s/v1/kline.do?symbol=%s&type=%s&size=%d"
-        % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(lb_tf), size),
-        "%s/fapi/v1/klines?symbol=%s&interval=%s&limit=%d"
-        % (LBANK_FUTURES_BASE, urllib.parse.quote(contract), urllib.parse.quote(tf), size),
+    kc_sym = symbol.replace("_", "-")
+    now_s = int(time.time())
+    start_s = now_s - (size + 25) * sec
+
+    candidates: List[Tuple[str, bool]] = [
+        ("%s/v2/kline.do?symbol=%s&type=%s&size=%d" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(lb_tf), size), False),
+        ("%s/v1/kline.do?symbol=%s&type=%s&size=%d" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym), urllib.parse.quote(lb_tf), size), False),
+        ("%s/fapi/v1/klines?symbol=%s&interval=%s&limit=%d" % (LBANK_FUTURES_BASE, urllib.parse.quote(contract), urllib.parse.quote(tf), size), False),
+        (
+            "%s/api/v1/market/candles?type=%s&symbol=%s&startAt=%d&endAt=%d"
+            % (KUCOIN_BASE, urllib.parse.quote(kc_tf), urllib.parse.quote(kc_sym), start_s, now_s),
+            True,
+        ),
     ]
     last_err: Optional[Exception] = None
-    for url in candidates:
+    for url, rev in candidates:
         try:
             payload = http_json(url)
-            cs = _parse_klines_payload(payload, sec)
+            cs = _parse_klines_payload(payload, sec, reverse_order=rev)
             if cs is not None:
                 return cs
         except ScanError as e:
@@ -212,11 +233,12 @@ def fetch_klines(symbol: str, tf: str, size: int = 200) -> Candles:
 def fetch_price(symbol: str) -> Optional[float]:
     spot_sym = symbol.lower()
     contract = symbol.replace("_", "").lower()
+    kc_sym = symbol.replace("_", "-")
     endpoints = [
         "%s/v2/ticker/price.do?symbol=%s" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym)),
-        "%s/v2/ticker.do?symbol=%s" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym)),
         "%s/v1/ticker.do?symbol=%s" % (LBANK_SPOT_BASE, urllib.parse.quote(spot_sym)),
         "%s/fapi/v1/ticker/price?symbol=%s" % (LBANK_FUTURES_BASE, urllib.parse.quote(contract)),
+        "%s/api/v1/market/orderbook/level1?symbol=%s" % (KUCOIN_BASE, urllib.parse.quote(kc_sym)),
     ]
     for url in endpoints:
         try:
@@ -261,8 +283,7 @@ def fetch_pairs() -> List[str]:
                         found.append(normalize_symbol(item))
             if found:
                 break
-        except ScanError as e:
-            log.warning("fetch_pairs error on %s: %s", url, e)
+        except ScanError:
             continue
     return list(dict.fromkeys(x for x in found if x))
 
