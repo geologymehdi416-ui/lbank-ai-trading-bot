@@ -120,10 +120,10 @@ def _pace_request() -> None:
 def http_json(
     url: str,
     body: Optional[Dict[str, Any]] = None,
-    timeout: float = 10.0,
+    timeout: float = 12.0,
 ) -> Any:
     _pace_request()
-    headers = {"User-Agent": "sniper-ict-scanner/3.1"}
+    headers = {"User-Agent": "Mozilla/5.0 sniper-ict-scanner/3.2"}
     data: Optional[bytes] = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -251,7 +251,8 @@ def fetch_pairs() -> List[str]:
                         found.append(normalize_symbol(item))
             if found:
                 break
-        except ScanError:
+        except ScanError as e:
+            log.warning("fetch_pairs error on %s: %s", url, e)
             continue
     return list(dict.fromkeys(x for x in found if x))
 
@@ -901,6 +902,7 @@ def send_telegram(text: str) -> bool:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat:
+        log.warning("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID missing; printing report")
         print(text)
         return False
     ok = True
@@ -917,8 +919,10 @@ def send_telegram(text: str) -> bool:
                 },
             )
             if not isinstance(resp, dict) or not resp.get("ok"):
+                log.error("telegram API returned not ok: %s", resp)
                 ok = False
-        except ScanError:
+        except ScanError as e:
+            log.error("telegram send failed: %s", e)
             ok = False
     return ok
 
@@ -938,6 +942,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     symbols = [normalize_symbol(s) for s in args.symbols.split(",") if s.strip()]
     symbols = list(dict.fromkeys(symbols))
     if not symbols:
+        log.error("no symbols to scan")
         return 2
 
     results: List[Dict[str, Any]] = []
@@ -952,6 +957,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         try:
             results.append(analyze_symbol(sym))
         except ScanError as e:
+            log.error("%s: %s", sym, e)
             errors.append((sym, str(e)))
         except Exception as e:
             log.exception("%s: unexpected error", sym)
@@ -981,6 +987,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             "❗ <b>اسکن ناموفق بود</b>\n"
             + "\n".join("%s: %s" % (html.escape(s), html.escape(e[:160])) for s, e in errors[:8])
         )
+        log.error("scan produced 0 results; errors=%d", len(errors))
         send(err_msg)
         write_report_file(outbox)
         return 1
