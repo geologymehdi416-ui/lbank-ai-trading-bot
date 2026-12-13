@@ -3,9 +3,9 @@
 """
 watchlist_memory_scanner.py
 ---------------------------
-Trader-grade stateful watchlist scanner with persistent JSON memory.
-Avoids forced/low-quality setups, enforces directional entry geometry,
-and delivers accurate, actionable analysis with clear invalidations.
+Trader-grade stateful watchlist scanner with persistent JSON memory,
+LIT (Liquidity Inducement) detection, directional entry geometry,
+and actionable analysis with clear invalidations.
 """
 from __future__ import annotations
 
@@ -106,7 +106,7 @@ def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Can
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.2"})
+            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.3-lit"})
             with urllib.request.urlopen(req, timeout=8.0) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             rows_raw = payload.get("data") if isinstance(payload, dict) else payload
@@ -212,34 +212,95 @@ def _candle_momentum(D: Dict[str, Any]) -> float:
     return score
 
 
-def _describe_action_status(side: str, price: float, entry: float) -> str:
+def detect_lit_inducement(
+    d: Dict[str, Any],
+    side: str,
+    lookback: int = 20,
+    pen_atr: float = 0.05,
+) -> Optional[Dict[str, Any]]:
+    """
+    Detects Liquidity Inducement Theory (LIT) setups:
+    - LONG: a minor/range low inducement (trap/stop-hunt below local low) followed by bullish recovery.
+    - SHORT: a minor/range high inducement (trap/stop-hunt above local high) followed by bearish rejection.
+    """
+    cs: Optional[Candles] = d.get("cs") if isinstance(d, dict) else None
+    if not cs or len(cs) < 12:
+        return None
+    a = max(float(d.get("atr", 0.0)), cs.c[-1] * 1e-4)
+    n = len(cs)
+    start = max(3, n - lookback)
+
+    if side == "LONG":
+        for idx in range(n - 1, start - 1, -1):
+            prev_low = min(cs.l[max(0, idx - 6) : idx]) if idx > 0 else cs.l[idx]
+            inducement_hit = cs.l[idx] < prev_low - pen_atr * a
+            recovered = cs.c[idx] > prev_low and cs.c[idx] >= cs.o[idx]
+            post_ok = True if idx == n - 1 else min(cs.l[idx + 1 :]) >= cs.l[idx] - 0.15 * a
+            if inducement_hit and recovered and post_ok:
+                recent_high = max(cs.h[max(0, idx - 8) : n])
+                reclaim_level = min(recent_high, prev_low + 0.6 * a)
+                return {
+                    "tf": d.get("name", "15m"),
+                    "idx": idx,
+                    "inducement_level": prev_low,
+                    "extreme": cs.l[idx],
+                    "reclaim_level": reclaim_level,
+                    "tag": f"LIT-Long ({d.get('name', '15m')})",
+                }
+    else:
+        for idx in range(n - 1, start - 1, -1):
+            prev_high = max(cs.h[max(0, idx - 6) : idx]) if idx > 0 else cs.h[idx]
+            inducement_hit = cs.h[idx] > prev_high + pen_atr * a
+            rejected = cs.c[idx] < prev_high and cs.c[idx] <= cs.o[idx]
+            post_ok = True if idx == n - 1 else max(cs.h[idx + 1 :]) <= cs.h[idx] + 0.15 * a
+            if inducement_hit and rejected and post_ok:
+                recent_low = min(cs.l[max(0, idx - 8) : n])
+                reclaim_level = max(recent_low, prev_high - 0.6 * a)
+                return {
+                    "tf": d.get("name", "15m"),
+                    "idx": idx,
+                    "inducement_level": prev_high,
+                    "extreme": cs.h[idx],
+                    "reclaim_level": reclaim_level,
+                    "tag": f"LIT-Short ({d.get('name', '15m')})",
+                }
+    return None
+
+
+def _describe_action_status(
+    side: str,
+    price: float,
+    entry: float,
+    lit_obj: Optional[Dict[str, Any]] = None,
+) -> str:
     if price <= 0 or entry <= 0:
         return "نیاز به بررسی دستی روی چارت"
     diff_pct = (entry - price) / price * 100.0
+    lit_prefix = f"[الگوی LIT در {lit_obj['tf']}] " if lit_obj else ""
     if abs(diff_pct) <= 0.12:
         return (
-            "قیمت در محدوده ورود شورت است؛ با کندل نزولی تایید روی 5m/15m بررسی شود"
+            f"{lit_prefix}قیمت در محدوده ورود شورت است؛ با کندل نزولی تایید روی 5m/15m بررسی شود"
             if side == "SHORT"
-            else "قیمت در محدوده ورود لانگ است؛ با کندل صعودی تایید روی 5m/15m بررسی شود"
+            else f"{lit_prefix}قیمت در محدوده ورود لانگ است؛ با کندل صعودی تایید روی 5m/15m بررسی شود"
         )
     if side == "SHORT":
         if diff_pct > 0:
             return (
-                f"قیمت {diff_pct:.2f}% پایین‌تر از ورود شورت ({fmt_price(entry)}) است؛ "
+                f"{lit_prefix}قیمت {diff_pct:.2f}% پایین‌تر از ورود شورت ({fmt_price(entry)}) است؛ "
                 f"فقط در صورت پول‌بک رو به بالا به این محدوده و ردّ قیمت با کندل نزولی بررسی شود"
             )
         return (
-            f"قیمت {abs(diff_pct):.2f}% پایین‌تر از نقطه ورود اولیه ({fmt_price(entry)}) حرکت کرده؛ "
+            f"{lit_prefix}قیمت {abs(diff_pct):.2f}% پایین‌تر از نقطه ورود اولیه ({fmt_price(entry)}) حرکت کرده؛ "
             f"بدون پول‌بک مجدد، دنبال ورود شورتِ جاافتاده نباشید"
         )
     else:
         if diff_pct < 0:
             return (
-                f"قیمت {abs(diff_pct):.2f}% بالاتر از ورود لانگ ({fmt_price(entry)}) است؛ "
+                f"{lit_prefix}قیمت {abs(diff_pct):.2f}% بالاتر از ورود لانگ ({fmt_price(entry)}) است؛ "
                 f"فقط در صورت اصلاح رو به پایین به این محدوده و تایید حمایت بررسی شود"
             )
         return (
-            f"قیمت {diff_pct:.2f}% زیر نقطه ورود اولیه ({fmt_price(entry)}) است؛ "
+            f"{lit_prefix}قیمت {diff_pct:.2f}% زیر نقطه ورود اولیه ({fmt_price(entry)}) است؛ "
             f"تا بازگشت بالای سطح و تایید کندلی صبر کنید"
         )
 
@@ -257,6 +318,7 @@ def _build_trader_analysis(
     pd_: Optional[Dict[str, Any]],
     sweep_obj: Optional[Dict[str, Any]],
     mss_obj: Optional[Dict[str, Any]],
+    lit_obj: Optional[Dict[str, Any]],
     zone: Optional[Dict[str, Any]],
     rr1: float,
 ) -> str:
@@ -283,16 +345,22 @@ def _build_trader_analysis(
         f"ستاپ {dir_fa} ({htf_align}) | مومنتوم 5m/15m: {mom_txt} ({mom:+.2f})."
     ]
 
+    struct_bits: List[str] = []
+    if lit_obj:
+        struct_bits.append(
+            f"جذب نقدینگی LIT در {lit_obj['tf']} روی سطح {fmt_price(float(lit_obj['inducement_level']))}"
+        )
     if sweep_obj and mss_obj:
-        parts.append(
-            f"ساختار: سوئیپ نقدینگی {sweep_obj['pool_type']} در {sweep_obj['tf']} همراه با شکست ساختار (MSS) و حرکت پرقدرت."
+        struct_bits.append(
+            f"سوئیپ {sweep_obj['pool_type']} در {sweep_obj['tf']} + شکست ساختار (MSS)"
         )
     elif sweep_obj:
-        parts.append(
-            f"ساختار: شکار نقدینگی {sweep_obj['pool_type']} در {sweep_obj['tf']} و واکنش به سطح کلیدی."
-        )
+        struct_bits.append(f"سوئیپ {sweep_obj['pool_type']} در {sweep_obj['tf']}")
     elif mss_obj:
-        parts.append(f"ساختار: شکست ساختار کوتاه‌مدت (MSS) در {mss_obj['tf']}.")
+        struct_bits.append(f"شکست ساختار کوتاه‌مدت (MSS) در {mss_obj['tf']}")
+
+    if struct_bits:
+        parts.append("ساختار: " + " و ".join(struct_bits) + ".")
     else:
         parts.append("ساختار: حرکت هم‌جهت ساختار و فشار کندل‌های 5m/15m.")
 
@@ -346,18 +414,25 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     buf_atr = float(prof.get("sl_buf_atr", 0.40))
     atr15 = max(float(D["15m"]["atr"]), price * 1e-4)
 
+    lit_long = detect_lit_inducement(D["15m"], "LONG", 20, pen) or detect_lit_inducement(
+        D["5m"], "LONG", 20, pen
+    )
+    lit_short = detect_lit_inducement(D["15m"], "SHORT", 20, pen) or detect_lit_inducement(
+        D["5m"], "SHORT", 20, pen
+    )
+
     desired_side: Optional[str] = None
     if t4 == "DOWN" and t1 == "DOWN":
         sw_long = detect_sweep(D["15m"], "LONG", 24, pen) or detect_sweep(D["5m"], "LONG", 24, pen)
-        if t15 == "UP" and mom >= 2.5 and sw_long:
+        if t15 == "UP" and mom >= 2.2 and (sw_long or lit_long):
             desired_side = "LONG"
-        elif mom <= 0.8:
+        elif mom <= 0.9:
             desired_side = "SHORT"
     elif t4 == "UP" and t1 == "UP":
         sw_short = detect_sweep(D["15m"], "SHORT", 24, pen) or detect_sweep(D["5m"], "SHORT", 24, pen)
-        if t15 == "DOWN" and mom <= -2.5 and sw_short:
+        if t15 == "DOWN" and mom <= -2.2 and (sw_short or lit_short):
             desired_side = "SHORT"
-        elif mom >= -0.8:
+        elif mom >= -0.9:
             desired_side = "LONG"
     else:
         score = (
@@ -365,20 +440,28 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             + (1.5 if t1 == "UP" else -1.5 if t1 == "DOWN" else 0.0)
             + (1.2 if t15 == "UP" else -1.2 if t15 == "DOWN" else 0.0)
             + (1.0 * max(-3.0, min(3.0, mom)))
+            + (1.2 if lit_long else 0.0)
+            - (1.2 if lit_short else 0.0)
         )
-        if score >= 2.2:
+        if score >= 2.1:
             desired_side = "LONG"
-        elif score <= -2.2:
+        elif score <= -2.1:
             desired_side = "SHORT"
 
     if not desired_side:
         return None
 
+    lit_obj = lit_long if desired_side == "LONG" else lit_short
+
     if pd_ and _finite(pd_.get("pos")):
         pos = float(pd_["pos"])
-        if desired_side == "LONG" and pos > 78.0 and not detect_sweep(D["15m"], "LONG", 24, pen):
+        if desired_side == "LONG" and pos > 78.0 and not (
+            detect_sweep(D["15m"], "LONG", 24, pen) or lit_long
+        ):
             return None
-        if desired_side == "SHORT" and pos < 22.0 and not detect_sweep(D["15m"], "SHORT", 24, pen):
+        if desired_side == "SHORT" and pos < 22.0 and not (
+            detect_sweep(D["15m"], "SHORT", 24, pen) or lit_short
+        ):
             return None
 
     sweep_obj = detect_sweep(D["15m"], desired_side, 24, pen) or detect_sweep(
@@ -389,7 +472,7 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     )
     zone = pick_ict_zone([D["15m"], D["5m"]], desired_side, price)
 
-    if not (sweep_obj or mss_obj or zone or abs(mom) >= 2.2):
+    if not (sweep_obj or mss_obj or lit_obj or zone or abs(mom) >= 2.2):
         return None
 
     if plan and plan.get("side") == desired_side:
@@ -401,7 +484,7 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             cost = 2.0 * FEE_PCT
             rr1 = (abs(p_tp1 - p_entry) / p_entry * 100.0 - cost) / max(0.1, risk_pct + cost)
             if rr1 >= MIN_NET_RR:
-                status = _describe_action_status(desired_side, price, p_entry)
+                status = _describe_action_status(desired_side, price, p_entry, lit_obj)
                 analysis_fa = _build_trader_analysis(
                     desired_side,
                     t4,
@@ -415,6 +498,7 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     pd_,
                     sweep_obj or plan.get("sweep"),
                     mss_obj or plan.get("mss"),
+                    lit_obj,
                     zone,
                     rr1,
                 )
@@ -427,6 +511,7 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                     "status": status,
                     "sweep": sweep_obj or plan.get("sweep"),
                     "mss": mss_obj or plan.get("mss"),
+                    "lit": lit_obj,
                     "analysis_fa": analysis_fa,
                 }
 
@@ -440,6 +525,8 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         sl = max(entry * (1.0 + max(MIN_STOP_PCT, 0.85) / 100.0), entry + (1.0 + buf_atr) * atr15)
         if sweep_obj and float(sweep_obj.get("extreme", 0.0)) > entry:
             sl = max(sl, float(sweep_obj["extreme"]) + 0.30 * atr15)
+        if lit_obj and float(lit_obj.get("extreme", 0.0)) > entry:
+            sl = max(sl, float(lit_obj["extreme"]) + 0.30 * atr15)
         sl = min(sl, entry * (1.0 + MAX_STOP_PCT / 100.0))
         risk_pct = max(MIN_STOP_PCT, abs(sl - entry) / entry * 100.0)
         sl = entry * (1.0 + risk_pct / 100.0)
@@ -454,6 +541,8 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         sl = min(entry * (1.0 - max(MIN_STOP_PCT, 0.85) / 100.0), entry - (1.0 + buf_atr) * atr15)
         if sweep_obj and float(sweep_obj.get("extreme", 0.0)) < entry and float(sweep_obj.get("extreme", 0.0)) > 0:
             sl = min(sl, float(sweep_obj["extreme"]) - 0.30 * atr15)
+        if lit_obj and float(lit_obj.get("extreme", 0.0)) < entry and float(lit_obj.get("extreme", 0.0)) > 0:
+            sl = min(sl, float(lit_obj["extreme"]) - 0.30 * atr15)
         sl = max(sl, entry * (1.0 - MAX_STOP_PCT / 100.0))
         risk_pct = max(MIN_STOP_PCT, abs(sl - entry) / entry * 100.0)
         sl = entry * (1.0 - risk_pct / 100.0)
@@ -467,9 +556,9 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if rr1 < MIN_NET_RR:
         return None
 
-    status = _describe_action_status(desired_side, price, entry)
+    status = _describe_action_status(desired_side, price, entry, lit_obj)
     analysis_fa = _build_trader_analysis(
-        desired_side, t4, t1, t15, mom, price, entry, sl, tp1, pd_, sweep_obj, mss_obj, zone, rr1
+        desired_side, t4, t1, t15, mom, price, entry, sl, tp1, pd_, sweep_obj, mss_obj, lit_obj, zone, rr1
     )
     return {
         "side": desired_side,
@@ -479,6 +568,7 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "status": status,
         "sweep": sweep_obj,
         "mss": mss_obj,
+        "lit": lit_obj,
         "analysis_fa": analysis_fa,
     }
 
@@ -487,6 +577,7 @@ def _compact_snapshot(r: Dict[str, Any]) -> Dict[str, Any]:
     D = r["D"]
     plan = _evaluate_setup(r) or {}
     sweep = plan.get("sweep") or {}
+    lit = plan.get("lit") or {}
     return {
         "symbol": r["symbol"],
         "price": round(float(r["price"]), 8),
@@ -504,6 +595,7 @@ def _compact_snapshot(r: Dict[str, Any]) -> Dict[str, Any]:
         "status": plan.get("status"),
         "sweep_pool": sweep.get("pool_type"),
         "sweep_tf": sweep.get("tf"),
+        "lit_tag": lit.get("tag"),
         "analysis_fa": plan.get("analysis_fa"),
         "last_seen_ts": int(time.time()),
     }
@@ -548,6 +640,9 @@ def _diff_with_memory(
     if curr.get("sweep_pool") and prev_sw != curr_sw:
         changes.append(f"سوئیپ جدید: {curr.get('sweep_pool')} ({curr.get('sweep_tf')})")
 
+    if curr.get("lit_tag") and prev.get("lit_tag") != curr.get("lit_tag"):
+        changes.append(f"الگوی LIT جدید: {curr.get('lit_tag')}")
+
     return changes
 
 
@@ -558,7 +653,7 @@ def format_memory_report(
     shown = [x for x in items if (x["changes"] or not only_changed)]
     active_count = sum(1 for x in items if x["curr"].get("has_setup"))
     lines: List[str] = [
-        f"🧠 <b>گزارش تریدری حافظه‌دار واچ‌لیست (5m/15m/1H/4H)</b> — {local_now()}",
+        f"🧠 <b>گزارش تریدری حافظه‌دار واچ‌لیست + LIT (5m/15m/1H/4H)</b> — {local_now()}",
         f"تحت نظر: <b>{len(items)}</b> | ستاپ تاییدشده: <b>{active_count}</b> | نمایش‌داده‌شده: <b>{len(shown)}</b>",
     ]
 
@@ -585,8 +680,9 @@ def format_memory_report(
 
         if curr.get("has_setup"):
             side_badge = "🟢 LONG" if curr.get("side") == "LONG" else "🔴 SHORT"
+            lit_badge = f" | ⚡ {html.escape(str(curr['lit_tag']))}" if curr.get("lit_tag") else ""
             lines.append(
-                f"• جهت و سطوح: <b>{side_badge}</b> | "
+                f"• جهت و سطوح: <b>{side_badge}</b>{lit_badge} | "
                 f"ورود: <code>{fmt_price(float(curr['entry']))}</code> | "
                 f"SL: <code>{fmt_price(float(curr['sl']))}</code> | "
                 f"TP1: <code>{fmt_price(float(curr['tp1']))}</code>"
@@ -601,7 +697,7 @@ def format_memory_report(
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Watchlist scanner with persistent JSON memory")
+    ap = argparse.ArgumentParser(description="Watchlist scanner with persistent JSON memory and LIT")
     ap.add_argument("--symbols", default="", help="Comma-separated symbols to add/scan")
     ap.add_argument("--memory-file", default=DEFAULT_MEMORY_FILE)
     ap.add_argument("--only-changed", action="store_true", help="Report only symbols with changes")
