@@ -37,18 +37,17 @@ jobs:
 
       - name: Sync repository before run
         run: |
-          set -e
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin "${GITHUB_REF_NAME}"
-          git rebase "origin/${GITHUB_REF_NAME}"
+          git fetch origin "${GITHUB_REF_NAME}" || true
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || git rebase --abort || true
 
       - name: Run signal scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_SEND_FROM_SCANNER: "1"
-          MIN_SEND_INTERVAL_SEC: "3600"
+          MIN_SEND_INTERVAL_SEC: "3300"
           SEND_STATE_FILE: .last_send_state.json
           REPORT_FILE: report.txt
         run: |
@@ -79,7 +78,7 @@ jobs:
               git rebase --abort || true
               git fetch origin "${GITHUB_REF_NAME}"
               if git ls-tree -r --name-only "origin/${GITHUB_REF_NAME}" | grep -qx ".last_send_state.json"; then
-                git checkout "origin/${GITHUB_REF_NAME}" -- .last_send_state.json
+                git checkout "origin/${GITHUB_REF_NAME}" -- .last_send_state.json || true
               fi
               git add .last_send_state.json || true
               git commit --amend -m "chore: update last send state" || true
