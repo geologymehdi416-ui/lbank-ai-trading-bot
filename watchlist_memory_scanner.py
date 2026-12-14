@@ -40,6 +40,7 @@ from signal_scanner import (
     normalize_symbol,
     pick_ict_zone,
     premium_discount,
+    send_telegram,
     split_message,
     write_report_file,
 )
@@ -52,7 +53,7 @@ DEFAULT_WATCHLIST = os.getenv(
     "BTC_USDT,ETH_USDT,SOL_USDT,LTC_USDT,AGT_USDT,HYPE_USDT,XAUT_USDT,PAXG_USDT,ZEC_USDT",
 )
 LBANK_FUTURES_BASE = os.getenv("LBANK_FUTURES_BASE_URL", "https://fapi.lbkex.com").rstrip("/")
-MIN_NET_RR = float(os.getenv("MIN_NET_RR", "1.50"))
+MIN_NET_RR = float(os.getenv("MIN_NET_RR", "1.40"))
 
 FUTURES_TF_MAP = {
     "5m": ("5m", 300),
@@ -64,95 +65,6 @@ FUTURES_TF_MAP = {
 
 def to_plain(text: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", text))
-
-
-def _post_telegram_chunk(
-    token: str,
-    chat: str,
-    text: str,
-    parse_mode: Optional[str] = "HTML",
-    retries: int = 3,
-    timeout: float = 30.0,
-) -> bool:
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
-    payload: Dict[str, Any] = {
-        "chat_id": chat,
-        "text": text,
-        "disable_web_page_preview": True,
-    }
-    if parse_mode:
-        payload["parse_mode"] = parse_mode
-
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(
-        url,
-        data=data,
-        headers={"Content-Type": "application/json", "User-Agent": "watchlist-trader/2.5-lit"},
-    )
-    for attempt in range(1, retries + 1):
-        try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8", "replace")
-            parsed = json.loads(raw)
-            if isinstance(parsed, dict) and parsed.get("ok"):
-                return True
-            log.error(
-                "Telegram API rejected message (attempt %d/%d, parse_mode=%s): %s",
-                attempt,
-                retries,
-                parse_mode,
-                raw[:300],
-            )
-            return False
-        except urllib.error.HTTPError as exc:
-            err_body = ""
-            try:
-                err_body = exc.read().decode("utf-8", "replace")[:300]
-            except Exception:
-                pass
-            log.error(
-                "Telegram HTTPError %s (attempt %d/%d, parse_mode=%s): %s",
-                exc.code,
-                attempt,
-                retries,
-                parse_mode,
-                err_body or exc.reason,
-            )
-            if 400 <= exc.code < 500 and exc.code != 429:
-                return False
-        except Exception as exc:
-            log.error(
-                "Telegram network/request error (attempt %d/%d, parse_mode=%s): %s",
-                attempt,
-                retries,
-                parse_mode,
-                exc,
-            )
-        if attempt < retries:
-            time.sleep(2.0 * attempt)
-    return False
-
-
-def send_telegram_report(report: str) -> bool:
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-    if not token or not chat:
-        log.error("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is empty")
-        return False
-
-    chunks = split_message(report)
-    all_ok = True
-    for idx, chunk in enumerate(chunks, start=1):
-        if _post_telegram_chunk(token, chat, chunk, parse_mode="HTML"):
-            if idx < len(chunks):
-                time.sleep(0.8)
-            continue
-        log.warning("Retrying chunk %d/%d as plain text", idx, len(chunks))
-        if not _post_telegram_chunk(token, chat, to_plain(chunk), parse_mode=None):
-            all_ok = False
-        if idx < len(chunks):
-            time.sleep(0.8)
-    return all_ok
 
 
 def _finite(val: Any) -> bool:
@@ -194,7 +106,7 @@ def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Can
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.5-lit"})
+            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.3-lit"})
             with urllib.request.urlopen(req, timeout=8.0) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             rows_raw = payload.get("data") if isinstance(payload, dict) else payload
@@ -222,6 +134,10 @@ def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Can
 
 
 def _analyze_with_futures_preference(symbol: str) -> Dict[str, Any]:
+    """
+    Fetches LBank futures klines across 4h/1h/15m/5m with strict consistency;
+    falls back to analyze_symbol only if futures klines are incomplete or inconsistent.
+    """
     f_candles: Dict[str, Optional[Candles]] = {
         tf: _fetch_futures_klines(symbol, tf) for tf in ("4h", "1h", "15m", "5m")
     }
@@ -302,6 +218,11 @@ def detect_lit_inducement(
     lookback: int = 20,
     pen_atr: float = 0.05,
 ) -> Optional[Dict[str, Any]]:
+    """
+    Detects Liquidity Inducement Theory (LIT) setups:
+    - LONG: a minor/range low inducement (trap/stop-hunt below local low) followed by bullish recovery.
+    - SHORT: a minor/range high inducement (trap/stop-hunt above local high) followed by bearish rejection.
+    """
     cs: Optional[Candles] = d.get("cs") if isinstance(d, dict) else None
     if not cs or len(cs) < 12:
         return None
@@ -355,31 +276,31 @@ def _describe_action_status(
     if price <= 0 or entry <= 0:
         return "نیاز به بررسی دستی روی چارت"
     diff_pct = (entry - price) / price * 100.0
-    lit_prefix = f"[LIT {lit_obj['tf']}] " if lit_obj else ""
-    if abs(diff_pct) <= 0.15:
+    lit_prefix = f"[الگوی LIT در {lit_obj['tf']}] " if lit_obj else ""
+    if abs(diff_pct) <= 0.12:
         return (
-            f"{lit_prefix}قیمت روی محدوده ورود شورت است؛ فقط با کندل نزولی تایید روی 5m/15m وارد شوید"
+            f"{lit_prefix}قیمت در محدوده ورود شورت است؛ با کندل نزولی تایید روی 5m/15m بررسی شود"
             if side == "SHORT"
-            else f"{lit_prefix}قیمت روی محدوده ورود لانگ است؛ فقط با کندل صعودی تایید روی 5m/15m وارد شوید"
+            else f"{lit_prefix}قیمت در محدوده ورود لانگ است؛ با کندل صعودی تایید روی 5m/15m بررسی شود"
         )
     if side == "SHORT":
         if diff_pct > 0:
             return (
                 f"{lit_prefix}قیمت {diff_pct:.2f}% پایین‌تر از ورود شورت ({fmt_price(entry)}) است؛ "
-                f"منتظر پول‌بک رو به بالا به این سطح و تایید ردّ قیمت بمانید"
+                f"فقط در صورت پول‌بک رو به بالا به این محدوده و ردّ قیمت با کندل نزولی بررسی شود"
             )
         return (
-            f"{lit_prefix}قیمت {abs(diff_pct):.2f}% پایین‌تر از ورود شورت ({fmt_price(entry)}) رفته؛ "
-            f"بدون پول‌بک اصلاحیِ معتبر، ورود دیرهنگام نزنید"
+            f"{lit_prefix}قیمت {abs(diff_pct):.2f}% پایین‌تر از نقطه ورود اولیه ({fmt_price(entry)}) حرکت کرده؛ "
+            f"بدون پول‌بک مجدد، دنبال ورود شورتِ جاافتاده نباشید"
         )
     else:
         if diff_pct < 0:
             return (
                 f"{lit_prefix}قیمت {abs(diff_pct):.2f}% بالاتر از ورود لانگ ({fmt_price(entry)}) است؛ "
-                f"منتظر اصلاح رو به پایین به این سطح و تایید حمایت بمانید"
+                f"فقط در صورت اصلاح رو به پایین به این محدوده و تایید حمایت بررسی شود"
             )
         return (
-            f"{lit_prefix}قیمت {diff_pct:.2f}% پایین‌تر از ورود لانگ ({fmt_price(entry)}) است؛ "
+            f"{lit_prefix}قیمت {diff_pct:.2f}% زیر نقطه ورود اولیه ({fmt_price(entry)}) است؛ "
             f"تا بازگشت بالای سطح و تایید کندلی صبر کنید"
         )
 
@@ -406,7 +327,7 @@ def _build_trader_analysis(
         "هم‌راستا با روند کلان"
         if (desired_side == "LONG" and t4 == "UP" and t1 == "UP")
         or (desired_side == "SHORT" and t4 == "DOWN" and t1 == "DOWN")
-        else "اصلاحی / کوتاه‌مدت"
+        else "اصلاحی در دل ساختار ترکیبی"
     )
     mom_txt = (
         "صعودی قوی"
@@ -427,27 +348,29 @@ def _build_trader_analysis(
     struct_bits: List[str] = []
     if lit_obj:
         struct_bits.append(
-            f"جذب نقدینگی LIT در {lit_obj['tf']} روی {fmt_price(float(lit_obj['inducement_level']))}"
+            f"جذب نقدینگی LIT در {lit_obj['tf']} روی سطح {fmt_price(float(lit_obj['inducement_level']))}"
         )
     if sweep_obj and mss_obj:
-        struct_bits.append(f"سوئیپ {sweep_obj['pool_type']} ({sweep_obj['tf']}) + MSS")
+        struct_bits.append(
+            f"سوئیپ {sweep_obj['pool_type']} در {sweep_obj['tf']} + شکست ساختار (MSS)"
+        )
     elif sweep_obj:
-        struct_bits.append(f"سوئیپ {sweep_obj['pool_type']} ({sweep_obj['tf']})")
+        struct_bits.append(f"سوئیپ {sweep_obj['pool_type']} در {sweep_obj['tf']}")
     elif mss_obj:
-        struct_bits.append(f"MSS در {mss_obj['tf']}")
+        struct_bits.append(f"شکست ساختار کوتاه‌مدت (MSS) در {mss_obj['tf']}")
 
     if struct_bits:
         parts.append("ساختار: " + " و ".join(struct_bits) + ".")
     else:
-        parts.append("ساختار: تایید مومنتوم و ساختار کندلی 5m/15m.")
+        parts.append("ساختار: حرکت هم‌جهت ساختار و فشار کندل‌های 5m/15m.")
 
     if zone:
-        parts.append(f"ناحیه: {zone['kind']} ({zone['tf']}).")
+        parts.append(f"ناحیه کلیدی: {zone['kind']} ({zone['tf']}).")
     if pd_:
-        parts.append(f"محدوده موج: {pd_['zone']} ({pd_['pos']:.0f}%).")
+        parts.append(f"موقعیت فعلی در موج: {pd_['zone']} ({pd_['pos']:.0f}%).")
 
     parts.append(
-        f"پلن: ورود {fmt_price(entry)} | SL {fmt_price(sl)} | TP1 {fmt_price(tp1)} (RR خالص {rr1:.2f})."
+        f"پلن: ورود {fmt_price(entry)}، حد ضرر {fmt_price(sl)} و تارگت اول {fmt_price(tp1)} (RR خالص {rr1:.2f})."
     )
     invalidation_txt = (
         f"با تثبیت قیمت بالای {fmt_price(sl)} سناریوی شورت باطل می‌شود."
@@ -464,8 +387,13 @@ def _valid_entry_geometry(side: str, price: float, entry: float, sl: float, tp1:
     if abs(entry - price) / price * 100.0 > MAX_ENTRY_DIST_PCT:
         return False
     if side == "SHORT":
+        if entry < price * 0.996:
+            return False
         return sl > entry and tp1 < entry
-    return sl < entry and tp1 > entry
+    else:
+        if entry > price * 1.004:
+            return False
+        return sl < entry and tp1 > entry
 
 
 def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -474,6 +402,7 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not _finite(price) or price <= 0:
         return None
     prof = raw.get("prof", {})
+    plan = raw.get("plan")
 
     t4 = D["4h"]["trend"]
     t1 = D["1h"]["trend"]
@@ -495,15 +424,15 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     desired_side: Optional[str] = None
     if t4 == "DOWN" and t1 == "DOWN":
         sw_long = detect_sweep(D["15m"], "LONG", 24, pen) or detect_sweep(D["5m"], "LONG", 24, pen)
-        if t15 == "UP" and mom >= 2.5 and (sw_long or lit_long):
+        if t15 == "UP" and mom >= 2.2 and (sw_long or lit_long):
             desired_side = "LONG"
-        elif mom <= 0.4:
+        elif mom <= 0.9:
             desired_side = "SHORT"
     elif t4 == "UP" and t1 == "UP":
         sw_short = detect_sweep(D["15m"], "SHORT", 24, pen) or detect_sweep(D["5m"], "SHORT", 24, pen)
-        if t15 == "DOWN" and mom <= -2.5 and (sw_short or lit_short):
+        if t15 == "DOWN" and mom <= -2.2 and (sw_short or lit_short):
             desired_side = "SHORT"
-        elif mom >= -0.4:
+        elif mom >= -0.9:
             desired_side = "LONG"
     else:
         score = (
@@ -514,28 +443,23 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             + (1.2 if lit_long else 0.0)
             - (1.2 if lit_short else 0.0)
         )
-        if score >= 2.4 and mom >= -0.8:
+        if score >= 2.1:
             desired_side = "LONG"
-        elif score <= -2.4 and mom <= 0.8:
+        elif score <= -2.1:
             desired_side = "SHORT"
 
     if not desired_side:
-        return None
-
-    if desired_side == "SHORT" and mom >= 2.5 and not lit_short:
-        return None
-    if desired_side == "LONG" and mom <= -2.5 and not lit_long:
         return None
 
     lit_obj = lit_long if desired_side == "LONG" else lit_short
 
     if pd_ and _finite(pd_.get("pos")):
         pos = float(pd_["pos"])
-        if desired_side == "LONG" and pos > 75.0 and not (
+        if desired_side == "LONG" and pos > 78.0 and not (
             detect_sweep(D["15m"], "LONG", 24, pen) or lit_long
         ):
             return None
-        if desired_side == "SHORT" and pos < 35.0 and not (
+        if desired_side == "SHORT" and pos < 22.0 and not (
             detect_sweep(D["15m"], "SHORT", 24, pen) or lit_short
         ):
             return None
@@ -548,17 +472,57 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     )
     zone = pick_ict_zone([D["15m"], D["5m"]], desired_side, price)
 
-    if not (sweep_obj or mss_obj or lit_obj or zone):
+    if not (sweep_obj or mss_obj or lit_obj or zone or abs(mom) >= 2.2):
         return None
+
+    if plan and plan.get("side") == desired_side:
+        p_entry = float(plan.get("entry", 0.0))
+        p_sl = float(plan.get("sl", 0.0))
+        p_tp1 = float(plan.get("tp1", 0.0))
+        if _valid_entry_geometry(desired_side, price, p_entry, p_sl, p_tp1):
+            risk_pct = max(MIN_STOP_PCT, min(MAX_STOP_PCT, abs(p_sl - p_entry) / p_entry * 100.0))
+            cost = 2.0 * FEE_PCT
+            rr1 = (abs(p_tp1 - p_entry) / p_entry * 100.0 - cost) / max(0.1, risk_pct + cost)
+            if rr1 >= MIN_NET_RR:
+                status = _describe_action_status(desired_side, price, p_entry, lit_obj)
+                analysis_fa = _build_trader_analysis(
+                    desired_side,
+                    t4,
+                    t1,
+                    t15,
+                    mom,
+                    price,
+                    p_entry,
+                    p_sl,
+                    p_tp1,
+                    pd_,
+                    sweep_obj or plan.get("sweep"),
+                    mss_obj or plan.get("mss"),
+                    lit_obj,
+                    zone,
+                    rr1,
+                )
+                return {
+                    **plan,
+                    "side": desired_side,
+                    "entry": p_entry,
+                    "sl": p_sl,
+                    "tp1": p_tp1,
+                    "status": status,
+                    "sweep": sweep_obj or plan.get("sweep"),
+                    "mss": mss_obj or plan.get("mss"),
+                    "lit": lit_obj,
+                    "analysis_fa": analysis_fa,
+                }
 
     if desired_side == "SHORT":
         entry = price
         if zone:
             z_mid = (float(zone["bottom"]) + float(zone["top"])) / 2.0
             if z_mid >= price * 0.999 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-                w_zone = 0.45 if mom <= -2.0 else 0.60
+                w_zone = 0.35 if mom <= -2.5 else 0.55
                 entry = max(price, (1.0 - w_zone) * price + w_zone * z_mid)
-        sl = max(entry * (1.0 + max(MIN_STOP_PCT, 0.90) / 100.0), entry + (1.0 + buf_atr) * atr15)
+        sl = max(entry * (1.0 + max(MIN_STOP_PCT, 0.85) / 100.0), entry + (1.0 + buf_atr) * atr15)
         if sweep_obj and float(sweep_obj.get("extreme", 0.0)) > entry:
             sl = max(sl, float(sweep_obj["extreme"]) + 0.30 * atr15)
         if lit_obj and float(lit_obj.get("extreme", 0.0)) > entry:
@@ -566,15 +530,15 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         sl = min(sl, entry * (1.0 + MAX_STOP_PCT / 100.0))
         risk_pct = max(MIN_STOP_PCT, abs(sl - entry) / entry * 100.0)
         sl = entry * (1.0 + risk_pct / 100.0)
-        tp1 = entry * (1.0 - max(1.1, 2.0 * risk_pct) / 100.0)
+        tp1 = entry * (1.0 - max(1.0, 1.9 * risk_pct) / 100.0)
     else:
         entry = price
         if zone:
             z_mid = (float(zone["bottom"]) + float(zone["top"])) / 2.0
             if z_mid <= price * 1.001 and abs(z_mid - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT:
-                w_zone = 0.45 if mom >= 2.0 else 0.60
+                w_zone = 0.35 if mom >= 2.5 else 0.55
                 entry = min(price, (1.0 - w_zone) * price + w_zone * z_mid)
-        sl = min(entry * (1.0 - max(MIN_STOP_PCT, 0.90) / 100.0), entry - (1.0 + buf_atr) * atr15)
+        sl = min(entry * (1.0 - max(MIN_STOP_PCT, 0.85) / 100.0), entry - (1.0 + buf_atr) * atr15)
         if sweep_obj and float(sweep_obj.get("extreme", 0.0)) < entry and float(sweep_obj.get("extreme", 0.0)) > 0:
             sl = min(sl, float(sweep_obj["extreme"]) - 0.30 * atr15)
         if lit_obj and float(lit_obj.get("extreme", 0.0)) < entry and float(lit_obj.get("extreme", 0.0)) > 0:
@@ -582,7 +546,7 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         sl = max(sl, entry * (1.0 - MAX_STOP_PCT / 100.0))
         risk_pct = max(MIN_STOP_PCT, abs(sl - entry) / entry * 100.0)
         sl = entry * (1.0 - risk_pct / 100.0)
-        tp1 = entry * (1.0 + max(1.1, 2.0 * risk_pct) / 100.0)
+        tp1 = entry * (1.0 + max(1.0, 1.9 * risk_pct) / 100.0)
 
     if not _valid_entry_geometry(desired_side, price, entry, sl, tp1):
         return None
@@ -802,8 +766,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         log.warning("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is missing; skipping direct send")
         return 0
 
-    if not send_telegram_report(report):
-        log.error("send_telegram_report failed")
+    sent = send_telegram(report)
+    if not sent:
+        log.error("send_telegram returned False")
         return 1
 
     log.info("Telegram memory report sent successfully")
