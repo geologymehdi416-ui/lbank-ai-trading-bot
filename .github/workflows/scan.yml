@@ -3,14 +3,14 @@ name: Hourly Signal Scanner
 on:
   workflow_dispatch:
   schedule:
-    - cron: "0 * * * *"
+    - cron: "2 * * * *"
 
 permissions:
   contents: write
 
 concurrency:
   group: signal-scanner-hourly-sync
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   scan:
@@ -21,7 +21,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -35,19 +35,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Sync repository before run
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin "${GITHUB_REF_NAME}" || true
-          git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || git rebase --abort || true
-
       - name: Run signal scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_SEND_FROM_SCANNER: "1"
-          MIN_SEND_INTERVAL_SEC: "3300"
+          MIN_SEND_INTERVAL_SEC: "0"
+          TZ_OFFSET_HOURS: "3.5"
           SEND_STATE_FILE: .last_send_state.json
           REPORT_FILE: report.txt
         run: |
@@ -58,12 +52,14 @@ jobs:
         if: always()
         run: |
           set -e
+          if [ ! -f ".last_send_state.json" ]; then
+            echo "No send state file to save."
+            exit 0
+          fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          if [ -f ".last_send_state.json" ]; then
-            git add .last_send_state.json
-          fi
+          git add .last_send_state.json
 
           if git diff --cached --quiet; then
             echo "No send state changes."
@@ -71,24 +67,5 @@ jobs:
           fi
 
           git commit -m "chore: update last send state"
-
-          for attempt in 1 2 3 4 5; do
-            git fetch origin "${GITHUB_REF_NAME}"
-            if ! git rebase "origin/${GITHUB_REF_NAME}"; then
-              git rebase --abort || true
-              git fetch origin "${GITHUB_REF_NAME}"
-              if git ls-tree -r --name-only "origin/${GITHUB_REF_NAME}" | grep -qx ".last_send_state.json"; then
-                git checkout "origin/${GITHUB_REF_NAME}" -- .last_send_state.json || true
-              fi
-              git add .last_send_state.json || true
-              git commit --amend -m "chore: update last send state" || true
-            fi
-
-            if git push origin "HEAD:${GITHUB_REF_NAME}"; then
-              echo "Pushed send state cleanly."
-              exit 0
-            fi
-            sleep 3
-          done
-
-          exit 1
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
+          git push origin "HEAD:${GITHUB_REF_NAME}" || true
