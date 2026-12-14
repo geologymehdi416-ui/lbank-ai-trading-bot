@@ -106,8 +106,8 @@ def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Can
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.3-lit"})
-            with urllib.request.urlopen(req, timeout=8.0) as resp:
+            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/2.4-lit"})
+            with urllib.request.urlopen(req, timeout=10.0) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             rows_raw = payload.get("data") if isinstance(payload, dict) else payload
             if not isinstance(rows_raw, list) or not rows_raw:
@@ -218,11 +218,6 @@ def detect_lit_inducement(
     lookback: int = 20,
     pen_atr: float = 0.05,
 ) -> Optional[Dict[str, Any]]:
-    """
-    Detects Liquidity Inducement Theory (LIT) setups:
-    - LONG: a minor/range low inducement (trap/stop-hunt below local low) followed by bullish recovery.
-    - SHORT: a minor/range high inducement (trap/stop-hunt above local high) followed by bearish rejection.
-    """
     cs: Optional[Candles] = d.get("cs") if isinstance(d, dict) else None
     if not cs or len(cs) < 12:
         return None
@@ -426,13 +421,13 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         sw_long = detect_sweep(D["15m"], "LONG", 24, pen) or detect_sweep(D["5m"], "LONG", 24, pen)
         if t15 == "UP" and mom >= 2.2 and (sw_long or lit_long):
             desired_side = "LONG"
-        elif mom <= 0.9:
+        elif not (t15 == "UP" and mom > 0.2) and mom <= 0.4:
             desired_side = "SHORT"
     elif t4 == "UP" and t1 == "UP":
         sw_short = detect_sweep(D["15m"], "SHORT", 24, pen) or detect_sweep(D["5m"], "SHORT", 24, pen)
         if t15 == "DOWN" and mom <= -2.2 and (sw_short or lit_short):
             desired_side = "SHORT"
-        elif mom >= -0.9:
+        elif not (t15 == "DOWN" and mom < -0.2) and mom >= -0.4:
             desired_side = "LONG"
     else:
         score = (
@@ -452,18 +447,6 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
 
     lit_obj = lit_long if desired_side == "LONG" else lit_short
-
-    if pd_ and _finite(pd_.get("pos")):
-        pos = float(pd_["pos"])
-        if desired_side == "LONG" and pos > 78.0 and not (
-            detect_sweep(D["15m"], "LONG", 24, pen) or lit_long
-        ):
-            return None
-        if desired_side == "SHORT" and pos < 22.0 and not (
-            detect_sweep(D["15m"], "SHORT", 24, pen) or lit_short
-        ):
-            return None
-
     sweep_obj = detect_sweep(D["15m"], desired_side, 24, pen) or detect_sweep(
         D["5m"], desired_side, 24, pen
     )
@@ -471,6 +454,14 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         D["5m"], desired_side, sweep_obj
     )
     zone = pick_ict_zone([D["15m"], D["5m"]], desired_side, price)
+
+    # جلوگیری از شورت در دیسکانتِ شدید و لانگ در پریمیومِ شدید بدون تایید قوی
+    if pd_ and _finite(pd_.get("pos")):
+        pos = float(pd_["pos"])
+        if desired_side == "LONG" and pos > 65.0 and not (sweep_obj or lit_long):
+            return None
+        if desired_side == "SHORT" and pos < 35.0 and not (sweep_obj or lit_short):
+            return None
 
     if not (sweep_obj or mss_obj or lit_obj or zone or abs(mom) >= 2.2):
         return None
