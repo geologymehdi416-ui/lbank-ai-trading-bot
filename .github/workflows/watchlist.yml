@@ -3,14 +3,14 @@ name: Watchlist Hourly Report
 on:
   workflow_dispatch:
   schedule:
-    - cron: "5 * * * *"
+    - cron: "8 * * * *"
 
 permissions:
   contents: write
 
 concurrency:
   group: watchlist-hourly-sync
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   run-watchlist:
@@ -21,7 +21,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -35,19 +35,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Sync repository before run
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch origin "${GITHUB_REF_NAME}" || true
-          git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || git rebase --abort || true
-
       - name: Run scanner and send Telegram
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_SEND_FROM_SCANNER: "1"
           FORCE_SEND: "1"
+          TZ_OFFSET_HOURS: "3.5"
           WATCHLIST_MEMORY_FILE: watchlist_memory.json
           REPORT_FILE: report.txt
         run: |
@@ -58,12 +52,14 @@ jobs:
         if: success()
         run: |
           set -e
+          if [ ! -f "watchlist_memory.json" ]; then
+            echo "No watchlist_memory.json file found."
+            exit 0
+          fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
-          if [ -f "watchlist_memory.json" ]; then
-            git add watchlist_memory.json
-          fi
+          git add watchlist_memory.json
 
           if git diff --cached --quiet; then
             echo "No changes to save."
