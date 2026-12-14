@@ -58,20 +58,21 @@ ALLOW_DIRECT_TELEGRAM = os.getenv("TELEGRAM_SEND_FROM_SCANNER", "0").strip().low
     "yes",
 )
 
-MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 2.5)
-MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 3.0)
-MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.30)
+MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 1.5)
+MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 2.5)
+MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.40)
 MIN_CANDLES = 80
 MIN_AVG_VOL_15M = _env_float("MIN_AVG_VOL_15M", 0.0)
 MIN_QUALITY_SCORE = _env_float("MIN_QUALITY_SCORE", 0.0)
+MIN_MOMENTUM_ABS = _env_float("MIN_MOMENTUM_ABS", 0.85)
 
 FEE_PCT = _env_float("FEE_PCT", 0.06)
-MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.20)
+MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.40)
 MAX_TP_RR = _env_float("MAX_TP_RR", 12.0)
 MSS_MAX_DELAY = 10
 MSS_MIN_BODY = 0.65
 ACTIVE_SWING_BARS = int(_env_float("ACTIVE_SWING_BARS", 120))
-MAX_SETUPS_IN_REPORT = int(_env_float("MAX_SETUPS_IN_REPORT", 8))
+MAX_SETUPS_IN_REPORT = int(_env_float("MAX_SETUPS_IN_REPORT", 3))
 
 CAPITAL_USDT = _env_float("ACCOUNT_EQUITY_USDT", 1000.0)
 NEWS_PAUSE = os.getenv("NEWS_PAUSE", "").strip().lower() in ("1", "true", "yes")
@@ -124,7 +125,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-fib-sniper/6.4", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-fib-sniper/7.0", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -718,11 +719,22 @@ def _recent_momentum(D: Dict[str, Dict[str, Any]]) -> float:
     return score
 
 
+def _last_closed_candle_aligned(D: Dict[str, Dict[str, Any]], side: str) -> bool:
+    for tf_name in ("5m", "15m"):
+        d = D.get(tf_name)
+        if not d:
+            continue
+        cs: Candles = d["cs"]
+        if len(cs) < 1:
+            continue
+        if side == "LONG" and cs.c[-1] > cs.o[-1]:
+            return True
+        if side == "SHORT" and cs.c[-1] < cs.o[-1]:
+            return True
+    return False
+
+
 def _whale_flow_metrics(D: Dict[str, Dict[str, Any]], side: str) -> Tuple[float, str]:
-    """
-    Estimates whale/capital flow from recent volume spikes and directional candle flow
-    on 15m and 5m timeframes. Returns (vol_ratio, label_fa).
-    """
     ratios: List[float] = []
     aligned_hits = 0
     for tf_name in ("15m", "5m"):
@@ -771,13 +783,8 @@ def evaluate_five_pillars(
     risk_pct: float,
     rr1: float,
 ) -> Dict[str, Any]:
-    """
-    Scores a setup across 5 pillars (each out of 20 -> total out of 100):
-    1) Technical, 2) Fundamental/News, 3) Opportunity, 4) Whales/Flow, 5) Risk Management.
-    """
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
 
-    # 1. Technical (0..20)
     tech = 6.0
     if (side == "LONG" and d4["trend"] == "UP") or (side == "SHORT" and d4["trend"] == "DOWN"):
         tech += 3.5
@@ -795,7 +802,6 @@ def evaluate_five_pillars(
         tech += 1.0
     tech = max(0.0, min(20.0, tech))
 
-    # 2. Fundamental & News (0..20)
     fund = 17.0
     fund_notes: List[str] = []
     if symbol.upper() in FUNDAMENTAL_WATCH_SYMBOLS:
@@ -807,7 +813,6 @@ def evaluate_five_pillars(
     fund = max(0.0, min(20.0, fund))
     fund_txt = " / ".join(fund_notes) if fund_notes else "پایدار"
 
-    # 3. Opportunity (0..20)
     opp = 8.0
     if prof.get("avg_vol_15m", 0.0) > 0:
         opp += 4.0
@@ -819,7 +824,6 @@ def evaluate_five_pillars(
         opp += 3.0
     opp = max(0.0, min(20.0, opp))
 
-    # 4. Whales / Capital Flow (0..20)
     vol_ratio, whale_lbl = _whale_flow_metrics(D, side)
     if vol_ratio >= 1.8:
         whale = 19.0
@@ -830,7 +834,6 @@ def evaluate_five_pillars(
     else:
         whale = 9.0
 
-    # 5. Risk Management (0..20)
     risk_score = 6.0
     if rr1 >= 1.5:
         risk_score += 7.0
@@ -951,26 +954,31 @@ def _candidate_side(
     pd_: Optional[Dict[str, Any]],
     price: float = 0.0,
 ) -> Optional[str]:
+    """
+    Sniper directional side: avoids counter-momentum entries and requires
+    alignment between trend and 5m/15m momentum.
+    """
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
     mom = _recent_momentum(D)
 
-    if abs(mom) >= 1.8:
-        return "LONG" if mom > 0 else "SHORT"
+    if abs(mom) < MIN_MOMENTUM_ABS:
+        return None
 
-    bull = (
-        (3.0 if d4["trend"] == "UP" else -3.0 if d4["trend"] == "DOWN" else 0.0)
-        + (2.5 if d1["trend"] == "UP" else -2.5 if d1["trend"] == "DOWN" else 0.0)
-        + (2.0 if d15["trend"] == "UP" else -2.0 if d15["trend"] == "DOWN" else 0.0)
-        + (1.2 * max(-3.0, min(3.0, mom)))
-    )
-    if pd_:
-        bull += 0.8 if pd_["pos"] <= 50 else -0.8
+    if mom <= -MIN_MOMENTUM_ABS:
+        if d4["trend"] == "UP" and d1["trend"] == "UP":
+            return None
+        if d15["trend"] == "DOWN" or d1["trend"] == "DOWN" or d4["trend"] == "DOWN":
+            return "SHORT"
+        return None
 
-    if bull >= 0.5:
-        return "LONG"
-    if bull <= -0.5:
-        return "SHORT"
-    return "LONG" if mom >= 0 else "SHORT"
+    if mom >= MIN_MOMENTUM_ABS:
+        if d4["trend"] == "DOWN" and d1["trend"] == "DOWN":
+            return None
+        if d15["trend"] == "UP" or d1["trend"] == "UP" or d4["trend"] == "UP":
+            return "LONG"
+        return None
+
+    return None
 
 
 def _build_analysis_note(
@@ -1075,7 +1083,11 @@ def build_balanced_plan(
     pd_ = premium_discount(D, price)
     side = _candidate_side(D, pd_, price)
     if not side:
-        side = "LONG" if mom >= 0 else "SHORT"
+        return None
+
+    # الزام به هم‌خوانی آخرین کندل بسته‌شده روی 5m یا 15m
+    if not _last_closed_candle_aligned(D, side):
+        return None
 
     pen = prof["sweep_pen_atr"]
     buf_atr = prof["sl_buf_atr"]
@@ -1088,6 +1100,10 @@ def build_balanced_plan(
     fib_pick = _fib_sniper_entry(D, side, price, zone)
     fib_tag: Optional[str] = None
     fib_confluent = False
+
+    # نیاز به حداقل یکی از تاییدیه‌های ساختاری (Sweep، MSS یا Zone/Fib)
+    if not (sweep_obj or mss_obj or zone or fib_pick):
+        return None
 
     if side == "SHORT":
         entry = price
@@ -1179,6 +1195,8 @@ def build_balanced_plan(
         ]
 
     tp1_lbl, tp1, rr1 = targets[0]
+    if rr1 < MIN_RR1_NET:
+        return None
     tp2_lbl, tp2, rr2 = targets[1] if len(targets) > 1 else ("", None, None)
     tp3_lbl, tp3, rr3 = targets[2] if len(targets) > 2 else ("", None, None)
 
@@ -1188,7 +1206,7 @@ def build_balanced_plan(
 
     confluence = bool(sweep_obj and mss_obj)
     if abs(dist_pct) <= 0.15:
-        status = "ورود در محدوده؛ با کندل تایید در جهت معامله بررسی شود"
+        status = "ورود در محدوده؛ کندل تایید بسته شده و آماده بررسی است"
     elif side == "SHORT":
         status = "منتظر رسیدن قیمت به محدوده شورت (%+.2f%%)" % dist_pct
     else:
@@ -1434,7 +1452,7 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]]) 
             lines.extend(block)
     else:
         lines.append("")
-        lines.append("⏸ در این لحظه ستاپی ثبت نشد.")
+        lines.append("⏸ در این لحظه ستاپ نقطه‌زن تاییدشده‌ای ثبت نشد.")
 
     lines.append("")
     lines.append("🧭 <b>نمای کلی بازار و نقدینگی BSL/SSL</b>")
