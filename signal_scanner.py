@@ -27,16 +27,6 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 log = logging.getLogger("signal_scanner")
 
 LBANK_BASE = os.getenv("LBANK_BASE_URL", "https://api.lbkex.com").rstrip("/")
-LBANK_HOSTS = list(
-    dict.fromkeys(
-        [
-            LBANK_BASE,
-            "https://api.lbkex.com",
-            "https://api.lbank.info",
-            "https://lbkperp.lbank.com",
-        ]
-    )
-)
 DEFAULT_SYMBOLS = (
     "BTC_USDT,ETH_USDT,SOL_USDT,BNB_USDT,XRP_USDT,"
     "DOGE_USDT,ADA_USDT,AVAX_USDT,LINK_USDT,"
@@ -57,9 +47,11 @@ TARGET_LEVERAGE = _env_float("TARGET_LEVERAGE", _env_float("DEFAULT_LEVERAGE", 5
 MAX_LEVERAGE = _env_float("MAX_LEVERAGE", 10.0)
 REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.18)
 
+# 1 hour = 3600 seconds between Telegram dispatches
 MIN_SEND_INTERVAL_SEC = _env_float("MIN_SEND_INTERVAL_SEC", 3600.0)
 SEND_STATE_FILE = os.getenv("SEND_STATE_FILE", ".last_send_state.json")
 
+# Avoid duplicate Telegram sends when workflow step already sends report.txt
 ALLOW_DIRECT_TELEGRAM = os.getenv("TELEGRAM_SEND_FROM_SCANNER", "0").strip().lower() in (
     "1",
     "true",
@@ -127,12 +119,12 @@ def http_json(
     params: Optional[Dict[str, Any]] = None,
     body: Optional[Dict[str, Any]] = None,
     retries: int = 3,
-    timeout: float = 10.0,
+    timeout: float = 8.0,
 ) -> Any:
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-fib-sniper/6.5", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-fib-sniper/6.4", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -179,13 +171,21 @@ class Candles:
         return len(self.c)
 
 
-def _parse_candle_rows(rows_raw: Any, sec: int) -> Optional[Candles]:
+def fetch_klines(symbol: str, tf: str, size: int = 160) -> Candles:
+    typ, sec = TF_MAP[tf]
+    now = int(time.time())
+    start = now - size * sec
+    data = http_json(
+        LBANK_BASE + "/v2/kline.do",
+        {"symbol": symbol.lower(), "size": size, "type": typ, "time": start},
+    )
+    if not isinstance(data, dict) or str(data.get("result", "")).lower() != "true":
+        raise ScanError("kline %s %s: bad response" % (symbol, tf))
+    rows_raw = data.get("data")
     if not isinstance(rows_raw, list):
-        return None
+        raise ScanError("kline %s %s: no data" % (symbol, tf))
     parsed: Dict[int, Tuple[float, float, float, float, float, float]] = {}
     for r in rows_raw:
-        if not isinstance(r, (list, tuple)) or len(r) < 6:
-            continue
         try:
             ts = int(float(r[0]))
             if ts > 10 ** 11:
@@ -200,95 +200,34 @@ def _parse_candle_rows(rows_raw: Any, sec: int) -> Optional[Candles]:
     if rows and rows[-1][0] + sec > time.time():
         rows.pop()
     if len(rows) < MIN_CANDLES:
-        return None
+        raise ScanError("kline %s %s: only %d candles" % (symbol, tf, len(rows)))
     return Candles(rows)
 
 
-def fetch_klines(symbol: str, tf: str, size: int = 160) -> Candles:
-    typ, sec = TF_MAP[tf]
-    now = int(time.time())
-    start = now - size * sec
-    last_err = "no response"
-
-    for host in LBANK_HOSTS:
-        try:
-            data = http_json(
-                host + "/v2/kline.do",
-                {"symbol": symbol.lower(), "size": size, "type": typ, "time": start},
-                retries=2,
-            )
-            if isinstance(data, dict) and str(data.get("result", "")).lower() == "true":
-                cs = _parse_candle_rows(data.get("data"), sec)
-                if cs is not None:
-                    return cs
-                last_err = "too few candles"
-            else:
-                last_err = "bad /v2/kline.do response"
-        except ScanError as e:
-            last_err = str(e)
-
-        try:
-            contract = symbol.replace("_", "").lower()
-            fdata = http_json(
-                host + "/fapi/v1/klines",
-                {"symbol": contract, "interval": tf, "limit": size},
-                retries=2,
-            )
-            rows_raw = fdata.get("data") if isinstance(fdata, dict) else fdata
-            cs = _parse_candle_rows(rows_raw, sec)
-            if cs is not None:
-                return cs
-        except ScanError as e:
-            last_err = str(e)
-
-    raise ScanError("kline %s %s: %s" % (symbol, tf, last_err))
-
-
 def fetch_price(symbol: str) -> Optional[float]:
-    for host in LBANK_HOSTS:
-        try:
-            data = http_json(host + "/v2/ticker/24hr.do", {"symbol": symbol.lower()}, retries=2, timeout=6.0)
-            items = data.get("data") if isinstance(data, dict) else None
-            if isinstance(items, list) and items:
-                tk = items[0].get("ticker", {})
-                p = float(tk.get("latest"))
-                if p > 0:
-                    return p
-        except (ScanError, TypeError, ValueError, AttributeError):
-            pass
-
-        try:
-            contract = symbol.replace("_", "").lower()
-            fdata = http_json(host + "/fapi/v1/ticker/price", {"symbol": contract}, retries=2, timeout=6.0)
-            obj = fdata.get("data", fdata) if isinstance(fdata, dict) else fdata
-            if isinstance(obj, list) and obj:
-                obj = obj[0]
-            if isinstance(obj, dict) and obj.get("price") is not None:
-                p = float(obj["price"])
-                if p > 0:
-                    return p
-        except (ScanError, TypeError, ValueError):
-            pass
+    try:
+        data = http_json(LBANK_BASE + "/v2/ticker/24hr.do", {"symbol": symbol.lower()}, retries=2, timeout=6.0)
+        items = data.get("data") if isinstance(data, dict) else None
+        if isinstance(items, list) and items:
+            tk = items[0].get("ticker", {})
+            p = float(tk.get("latest"))
+            if p > 0:
+                return p
+    except (ScanError, TypeError, ValueError, AttributeError):
+        pass
     return None
 
 
 def fetch_pairs() -> Optional[set]:
-    for host in LBANK_HOSTS:
-        try:
-            data = http_json(host + "/v2/currencyPairs.do", retries=2, timeout=6.0)
-            items = data.get("data") if isinstance(data, dict) else data
-            if isinstance(items, list):
-                pairs = set()
-                for x in items:
-                    if isinstance(x, str) and x.strip():
-                        xl = x.strip().lower()
-                        pairs.add(xl)
-                        pairs.add(xl.replace("_", ""))
-                if "btc_usdt" in pairs or "btcusdt" in pairs:
-                    return pairs
-        except ScanError:
-            continue
-    return None
+    try:
+        data = http_json(LBANK_BASE + "/v2/currencyPairs.do", retries=2, timeout=6.0)
+    except ScanError:
+        return None
+    items = data.get("data") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return None
+    pairs = {str(x).lower() for x in items if isinstance(x, str)}
+    return pairs if "btc_usdt" in pairs else None
 
 
 def atr(h: List[float], l: List[float], c: List[float], n: int = 14) -> List[float]:
@@ -780,6 +719,10 @@ def _recent_momentum(D: Dict[str, Dict[str, Any]]) -> float:
 
 
 def _whale_flow_metrics(D: Dict[str, Dict[str, Any]], side: str) -> Tuple[float, str]:
+    """
+    Estimates whale/capital flow from recent volume spikes and directional candle flow
+    on 15m and 5m timeframes. Returns (vol_ratio, label_fa).
+    """
     ratios: List[float] = []
     aligned_hits = 0
     for tf_name in ("15m", "5m"):
@@ -828,8 +771,13 @@ def evaluate_five_pillars(
     risk_pct: float,
     rr1: float,
 ) -> Dict[str, Any]:
+    """
+    Scores a setup across 5 pillars (each out of 20 -> total out of 100):
+    1) Technical, 2) Fundamental/News, 3) Opportunity, 4) Whales/Flow, 5) Risk Management.
+    """
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
 
+    # 1. Technical (0..20)
     tech = 6.0
     if (side == "LONG" and d4["trend"] == "UP") or (side == "SHORT" and d4["trend"] == "DOWN"):
         tech += 3.5
@@ -847,6 +795,7 @@ def evaluate_five_pillars(
         tech += 1.0
     tech = max(0.0, min(20.0, tech))
 
+    # 2. Fundamental & News (0..20)
     fund = 17.0
     fund_notes: List[str] = []
     if symbol.upper() in FUNDAMENTAL_WATCH_SYMBOLS:
@@ -858,6 +807,7 @@ def evaluate_five_pillars(
     fund = max(0.0, min(20.0, fund))
     fund_txt = " / ".join(fund_notes) if fund_notes else "پایدار"
 
+    # 3. Opportunity (0..20)
     opp = 8.0
     if prof.get("avg_vol_15m", 0.0) > 0:
         opp += 4.0
@@ -869,6 +819,7 @@ def evaluate_five_pillars(
         opp += 3.0
     opp = max(0.0, min(20.0, opp))
 
+    # 4. Whales / Capital Flow (0..20)
     vol_ratio, whale_lbl = _whale_flow_metrics(D, side)
     if vol_ratio >= 1.8:
         whale = 19.0
@@ -879,6 +830,7 @@ def evaluate_five_pillars(
     else:
         whale = 9.0
 
+    # 5. Risk Management (0..20)
     risk_score = 6.0
     if rr1 >= 1.5:
         risk_score += 7.0
@@ -1124,11 +1076,6 @@ def build_balanced_plan(
     side = _candidate_side(D, pd_, price)
     if not side:
         side = "LONG" if mom >= 0 else "SHORT"
-
-    if side == "SHORT" and mom >= 2.5:
-        return None
-    if side == "LONG" and mom <= -2.5:
-        return None
 
     pen = prof["sweep_pen_atr"]
     buf_atr = prof["sl_buf_atr"]
@@ -1558,23 +1505,19 @@ def send_telegram(text: str) -> bool:
     ok = True
     url = "https://api.telegram.org/bot%s/sendMessage" % token
     for chunk in split_message(text):
-        sent_chunk = False
-        for mode in ("HTML", None):
-            body: Dict[str, Any] = {
-                "chat_id": chat,
-                "text": chunk if mode == "HTML" else to_plain(chunk),
-                "disable_web_page_preview": True,
-            }
-            if mode:
-                body["parse_mode"] = mode
-            try:
-                resp = http_json(url, body=body, retries=4, timeout=30.0)
-                if isinstance(resp, dict) and resp.get("ok"):
-                    sent_chunk = True
-                    break
-            except ScanError as e:
-                log.warning("telegram send error (mode=%s): %s", mode, e)
-        if not sent_chunk:
+        try:
+            resp = http_json(
+                url,
+                body={
+                    "chat_id": chat,
+                    "text": chunk,
+                    "parse_mode": "HTML",
+                    "disable_web_page_preview": True,
+                },
+            )
+            if not isinstance(resp, dict) or not resp.get("ok"):
+                ok = False
+        except ScanError:
             ok = False
     return ok
 
@@ -1600,9 +1543,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     errors: List[Tuple[str, str]] = []
     pairs = fetch_pairs()
     if pairs:
-        matched = [x for x in symbols if x.lower() in pairs or x.lower().replace("_", "") in pairs]
-        if matched:
-            symbols = matched
+        for sym in [x for x in symbols if x.lower() not in pairs]:
+            errors.append((sym, "جفت‌ارز در LBank پیدا نشد"))
+        symbols = [x for x in symbols if x.lower() in pairs]
 
     for sym in symbols:
         try:
