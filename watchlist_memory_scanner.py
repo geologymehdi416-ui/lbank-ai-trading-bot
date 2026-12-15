@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-watchlist_memory_scanner.py (pro-grade stateful watchlist + LIT + sniper gate)
-------------------------------------------------------------------------------
+watchlist_memory_scanner.py (structure-first, zero-fake-levels, evidence-driven)
+---------------------------------------------------------------------------------
 Analysis-only stateful watchlist scanner (NO order execution).
-Tracks persistent JSON memory, LIT (Liquidity Inducement), Liquidity Sweep,
-MSS, Fibonacci/ICT zones, multi-target RR, and transparent per-coin notes.
+Evaluates both LONG and SHORT purely on observed chart evidence (LIT, Sweep,
+MSS, ICT zones, wave position, momentum) without fabricating arbitrary levels
+or boilerplate narratives.
 """
 from __future__ import annotations
 
@@ -101,7 +102,7 @@ def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Can
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/3.0-sniper"})
+            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/4.0-evidence"})
             with urllib.request.urlopen(req, timeout=10.0) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             rows_raw = payload.get("data") if isinstance(payload, dict) else payload
@@ -253,6 +254,92 @@ def detect_lit_inducement(
     return None
 
 
+def _structural_entry_and_sl(
+    side: str,
+    price: float,
+    atr15: float,
+    buf_atr: float,
+    zone: Optional[Dict[str, Any]],
+    sweep_obj: Optional[Dict[str, Any]],
+    lit_obj: Optional[Dict[str, Any]],
+) -> Optional[Tuple[float, float, float, str]]:
+    """
+    Build entry and stop-loss strictly from real chart structures (zone, sweep, LIT).
+    Returns (entry, sl, risk_pct, entry_basis) or None if no real structural anchor exists.
+    """
+    entry: Optional[float] = None
+    entry_basis = ""
+
+    if zone and is_finite(zone.get("bottom")) and is_finite(zone.get("top")):
+        z_bot = float(zone["bottom"])
+        z_top = float(zone["top"])
+        if z_top > z_bot:
+            if z_bot <= price <= z_top:
+                entry = price
+                entry_basis = f"داخل زون {zone['kind']} ({zone['tf']})"
+            elif side == "SHORT" and z_bot >= price:
+                cand = z_bot + 0.25 * (z_top - z_bot)
+                if abs(cand - price) / price * 100.0 <= MAX_SNIPER_ENTRY_DIST_PCT:
+                    entry = cand
+                    entry_basis = f"زون عرضه {zone['kind']} ({zone['tf']})"
+            elif side == "LONG" and z_top <= price:
+                cand = z_top - 0.25 * (z_top - z_bot)
+                if abs(cand - price) / price * 100.0 <= MAX_SNIPER_ENTRY_DIST_PCT:
+                    entry = cand
+                    entry_basis = f"زون تقاضا {zone['kind']} ({zone['tf']})"
+
+    if entry is None and lit_obj and is_finite(lit_obj.get("inducement_level")):
+        lvl = float(lit_obj["inducement_level"])
+        if abs(lvl - price) / price * 100.0 <= MAX_SNIPER_ENTRY_DIST_PCT:
+            if (side == "SHORT" and lvl >= price * 0.997) or (side == "LONG" and lvl <= price * 1.003):
+                entry = lvl
+                entry_basis = f"سطح بازپس‌گیری LIT ({lit_obj['tf']})"
+
+    if entry is None and sweep_obj and is_finite(sweep_obj.get("level")):
+        lvl = float(sweep_obj["level"])
+        if abs(lvl - price) / price * 100.0 <= MAX_SNIPER_ENTRY_DIST_PCT:
+            if (side == "SHORT" and lvl >= price * 0.997) or (side == "LONG" and lvl <= price * 1.003):
+                entry = lvl
+                entry_basis = f"سطح سوئیپ {sweep_obj['pool_type']} ({sweep_obj['tf']})"
+
+    if entry is None:
+        return None
+
+    if side == "SHORT":
+        anchors: List[float] = []
+        if zone and is_finite(zone.get("top")):
+            anchors.append(float(zone["top"]) + buf_atr * atr15)
+        if sweep_obj and is_finite(sweep_obj.get("extreme")) and float(sweep_obj["extreme"]) > entry:
+            anchors.append(float(sweep_obj["extreme"]) + 0.25 * atr15)
+        if lit_obj and is_finite(lit_obj.get("extreme")) and float(lit_obj["extreme"]) > entry:
+            anchors.append(float(lit_obj["extreme"]) + 0.25 * atr15)
+        if not anchors:
+            return None
+        sl = max(anchors)
+        if sl <= entry:
+            return None
+        risk_pct = (sl - entry) / entry * 100.0
+    else:
+        anchors_l: List[float] = []
+        if zone and is_finite(zone.get("bottom")):
+            anchors_l.append(float(zone["bottom"]) - buf_atr * atr15)
+        if sweep_obj and is_finite(sweep_obj.get("extreme")) and 0.0 < float(sweep_obj["extreme"]) < entry:
+            anchors_l.append(float(sweep_obj["extreme"]) - 0.25 * atr15)
+        if lit_obj and is_finite(lit_obj.get("extreme")) and 0.0 < float(lit_obj["extreme"]) < entry:
+            anchors_l.append(float(lit_obj["extreme"]) - 0.25 * atr15)
+        if not anchors_l:
+            return None
+        sl = min(anchors_l)
+        if sl >= entry or sl <= 0:
+            return None
+        risk_pct = (entry - sl) / entry * 100.0
+
+    if risk_pct < MIN_STOP_PCT or risk_pct > MAX_STOP_PCT:
+        return None
+
+    return entry, sl, risk_pct, entry_basis
+
+
 def _build_multi_targets(
     side: str,
     entry: float,
@@ -290,47 +377,28 @@ def _describe_action_status(
     side: str,
     price: float,
     entry: float,
-    lit_obj: Optional[Dict[str, Any]] = None,
+    entry_basis: str,
 ) -> str:
-    if price <= 0 or entry <= 0:
-        return "نیاز به بررسی دستی روی چارت"
     diff_pct = (entry - price) / price * 100.0
-    lit_prefix = f"[الگوی LIT در {lit_obj['tf']}] " if lit_obj else ""
     if abs(diff_pct) <= 0.12:
-        return (
-            f"{lit_prefix}قیمت روی محدوده ورود شورت است؛ کندل تایید نزولی بسته شده و آماده بررسی است"
-            if side == "SHORT"
-            else f"{lit_prefix}قیمت روی محدوده ورود لانگ است؛ کندل تایید صعودی بسته شده و آماده بررسی است"
-        )
+        return f"قیمت در محدوده {entry_basis} است؛ پس از بسته شدن کندل تایید در جهت {side} بررسی شود."
     if side == "SHORT":
         if diff_pct > 0:
-            return (
-                f"{lit_prefix}قیمت {diff_pct:.2f}% پایین‌تر از ورود شورت ({fmt_price(entry)}) است؛ "
-                f"فقط با پول‌بک به این محدوده و تایید کندل نزولی وارد شوید"
-            )
-        return (
-            f"{lit_prefix}قیمت {abs(diff_pct):.2f}% پایین‌تر از ورود ({fmt_price(entry)}) رفته؛ "
-            f"از ورود شورتِ جاافتاده خودداری کنید"
-        )
-    else:
-        if diff_pct < 0:
-            return (
-                f"{lit_prefix}قیمت {abs(diff_pct):.2f}% بالاتر از ورود لانگ ({fmt_price(entry)}) است؛ "
-                f"فقط با اصلاح به این محدوده و تایید کندل صعودی وارد شوید"
-            )
-        return (
-            f"{lit_prefix}قیمت {diff_pct:.2f}% زیر ورود ({fmt_price(entry)}) است؛ "
-            f"منتظر بازگشت بالای سطح و تایید کندلی بمانید"
-        )
+            return f"منتظر بازگشت قیمت به {entry_basis} ({fmt_price(entry)} | +{diff_pct:.2f}%) و رد شدن با کندل نزولی بمانید."
+        return f"قیمت {abs(diff_pct):.2f}% پایین‌تر از سطح {fmt_price(entry)} حرکت کرده؛ ورود تعقیبی ممنوع است."
+    if diff_pct < 0:
+        return f"منتظر اصلاح قیمت به {entry_basis} ({fmt_price(entry)} | {diff_pct:.2f}%) و تایید کندل صعودی بمانید."
+    return f"قیمت {diff_pct:.2f}% پایین‌تر از سطح {fmt_price(entry)} قرار دارد؛ بدون بازگشت و تایید وارد نشوید."
 
 
-def _build_trader_analysis(
-    desired_side: str,
+def _build_evidence_analysis(
+    side: str,
     t4: str,
     t1: str,
     t15: str,
     mom: float,
     entry: float,
+    entry_basis: str,
     sl: float,
     tp1: float,
     tp2: Optional[float],
@@ -339,52 +407,41 @@ def _build_trader_analysis(
     sweep_obj: Optional[Dict[str, Any]],
     mss_obj: Optional[Dict[str, Any]],
     lit_obj: Optional[Dict[str, Any]],
-    zone: Optional[Dict[str, Any]],
     rr1: float,
     sniper_score: float,
 ) -> str:
-    dir_fa = "لانگ (خرید)" if desired_side == "LONG" else "شورت (فروش)"
-    htf_align = (
-        "هم‌راستا با روند کلان"
-        if (desired_side == "LONG" and t4 == "UP" and t1 == "UP")
-        or (desired_side == "SHORT" and t4 == "DOWN" and t1 == "DOWN")
-        else "تاییدشده در ساختار"
-    )
-    parts: List[str] = [
-        f"ستاپ نقطه‌زن {dir_fa} ({htf_align}) | مومنتوم: {mom:+.2f} | امتیاز: {sniper_score:.1f}."
-    ]
-
-    struct_bits: List[str] = []
+    side_fa = "LONG" if side == "LONG" else "SHORT"
+    tr_summary = f"4H:{TREND_FA.get(t4, t4)}، 1H:{TREND_FA.get(t1, t1)}، 15m:{TREND_FA.get(t15, t15)}"
+    evidence: List[str] = []
     if lit_obj:
-        struct_bits.append(f"LIT در {lit_obj['tf']} روی {fmt_price(float(lit_obj['inducement_level']))}")
+        evidence.append(f"LIT در {lit_obj['tf']} روی {fmt_price(float(lit_obj['inducement_level']))}")
     if sweep_obj:
-        struct_bits.append(f"سوئیپ {sweep_obj['pool_type']} در {sweep_obj['tf']}")
+        evidence.append(f"سوئیپ {sweep_obj['pool_type']} در {sweep_obj['tf']}")
     if mss_obj:
-        struct_bits.append(f"MSS در {mss_obj['tf']}")
-    if struct_bits:
-        parts.append("محرک: " + " + ".join(struct_bits) + ".")
+        evidence.append(f"MSS در {mss_obj['tf']}")
 
-    if zone:
-        parts.append(f"زون: {zone['kind']} ({zone['tf']}).")
-    if pd_ and is_finite(pd_.get("pos")):
-        parts.append(f"محدوده: {pd_.get('zone', '')} ({float(pd_['pos']):.0f}%).")
-
-    tp_chain = f"TP1: {fmt_price(tp1)} (RR {rr1:.2f})"
-    if tp2 and is_finite(tp2):
-        tp_chain += f" | TP2: {fmt_price(tp2)}"
-    if tp3 and is_finite(tp3):
-        tp_chain += f" | TP3: {fmt_price(tp3)}"
-
-    parts.append(f"ورود {fmt_price(entry)}، حد ضرر {fmt_price(sl)}، {tp_chain}.")
-    parts.append(
-        f"مدیریت سود و ابطال: در TP1 ۵۰٪ سود ذخیره و SL به نقطه ورود منتقل شود؛ "
-        f"ابطال با تثبیت {'بالای ' + fmt_price(sl) if desired_side == 'SHORT' else 'زیر ' + fmt_price(sl)}."
+    ev_txt = "، ".join(evidence) if evidence else "محرک محدود"
+    pd_txt = (
+        f"موقعیت موج: {pd_.get('zone', '')} ({float(pd_['pos']):.0f}%)."
+        if pd_ and is_finite(pd_.get("pos"))
+        else ""
     )
-    return " ".join(parts)
+    tps = f"TP1={fmt_price(tp1)} (RR {rr1:.2f})"
+    if tp2 and is_finite(tp2):
+        tps += f"، TP2={fmt_price(tp2)}"
+    if tp3 and is_finite(tp3):
+        tps += f"، TP3={fmt_price(tp3)}"
+
+    inv = f"ابطال با کلوز فراتر از SL ({fmt_price(sl)})."
+    return (
+        f"جهت {side_fa} با امتیاز {sniper_score:.1f} | روند {tr_summary} | مومنتوم {mom:+.2f} | "
+        f"شواهد: {ev_txt}. {pd_txt} سطح ورود بر اساس {entry_basis}: {fmt_price(entry)}، "
+        f"SL: {fmt_price(sl)}، {tps}. {inv}"
+    ).strip()
 
 
 def _transparent_watch_note(raw: Dict[str, Any], plan: Optional[Dict[str, Any]]) -> str:
-    """Transparent per-symbol note explaining either the active setup or why waiting is safer."""
+    """Strictly factual per-coin observation explaining either the active setup or why no setup is emitted."""
     if plan and plan.get("analysis_fa"):
         return str(plan["analysis_fa"])
 
@@ -398,31 +455,29 @@ def _transparent_watch_note(raw: Dict[str, Any], plan: Optional[Dict[str, Any]])
     prof = raw.get("prof", {})
     pen = float(prof.get("sweep_pen_atr", 0.06))
 
-    sw_short = detect_sweep(D["15m"], "SHORT", 24, pen) or detect_sweep(D["5m"], "SHORT", 24, pen)
-    sw_long = detect_sweep(D["15m"], "LONG", 24, pen) or detect_sweep(D["5m"], "LONG", 24, pen)
-    lit_short = detect_lit_inducement(D["15m"], "SHORT", 20, pen)
-    lit_long = detect_lit_inducement(D["15m"], "LONG", 20, pen)
+    found_signals: List[str] = []
+    for s_name in ("LONG", "SHORT"):
+        sw = detect_sweep(D["15m"], s_name, 24, pen) or detect_sweep(D["5m"], s_name, 24, pen)
+        lt = detect_lit_inducement(D["15m"], s_name, 20, pen) or detect_lit_inducement(D["5m"], s_name, 20, pen)
+        ms = detect_displacement_mss(D["15m"], s_name, sw) or detect_displacement_mss(D["5m"], s_name, sw)
+        parts_s = []
+        if lt:
+            parts_s.append(f"LIT({lt['tf']})")
+        if sw:
+            parts_s.append(f"Sweep {sw['pool_type']}({sw['tf']})")
+        if ms:
+            parts_s.append(f"MSS({ms['tf']})")
+        if parts_s:
+            found_signals.append(f"{s_name}: " + "+".join(parts_s))
 
     tr_txt = f"4H:{TREND_FA.get(t4, t4)} / 1H:{TREND_FA.get(t1, t1)} / 15m:{TREND_FA.get(t15, t15)}"
-    notes: List[str] = [f"ساختار {tr_txt} (مومنتوم {mom:+.2f})."]
+    pd_part = f" | ناحیه موج: {pd_.get('zone', '')} ({float(pd_['pos']):.0f}%)" if pd_ and is_finite(pd_.get("pos")) else ""
+    sig_part = f"شواهد دیده‌شده: {' ; '.join(found_signals)}." if found_signals else "سوئیپ، LIT یا MSS فعالِ قابل‌اتکا در بازه فعلی ثبت نشده است."
 
-    if t4 == "DOWN" and t1 == "DOWN":
-        if sw_short or lit_short:
-            notes.append("نشانه شورت دیده شده ولی همگرایی نقطه‌زن/RR برای ورود کم‌ریسک هنوز کامل نیست.")
-        else:
-            notes.append("روند کلان نزولی است؛ صبر برای پول‌بک به پریمیوم/زون عرضه و تایید کندل نزولی بهتر است.")
-    elif t4 == "UP" and t1 == "UP":
-        if sw_long or lit_long:
-            notes.append("نشانه لانگ دیده شده ولی تایید نقطه‌زن یا فاصله ورود هنوز ایده‌آل نیست.")
-        else:
-            notes.append("روند کلان صعودی است؛ صبر برای اصلاح به دیسکانت/زون تقاضا و تایید کندل صعودی منطقی‌تر است.")
-    else:
-        notes.append("ساختار بین تایم‌فریم‌ها هم‌جهت یا پرمومنتوم نیست؛ ورود عجولانه در این شرایط ریسک خطا را بالا می‌برد.")
-
-    if pd_ and is_finite(pd_.get("pos")):
-        notes.append(f"موقعیت فعلی: {pd_.get('zone', '')} ({float(pd_['pos']):.0f}%).")
-
-    return " ".join(notes)
+    return (
+        f"روند {tr_txt} | مومنتوم {mom:+.2f}{pd_part}. {sig_part} "
+        f"به دلیل نبود همگرایی کامل ساختاری/نقطه ورود واقعی یا RR کافی، ورود صادر نشده است."
+    )
 
 
 def _valid_entry_geometry(side: str, price: float, entry: float, sl: float, tp1: float) -> bool:
@@ -435,85 +490,52 @@ def _valid_entry_geometry(side: str, price: float, entry: float, sl: float, tp1:
     return entry <= price * 1.004 and sl < entry and tp1 > entry
 
 
-def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    D = raw["D"]
-    price = float(raw["price"])
-    if not is_finite(price) or price <= 0:
-        return None
-
-    prof = raw.get("prof", {})
-    liq = raw.get("liq") or {}
+def _evaluate_direction_candidate(
+    side: str,
+    D: Dict[str, Any],
+    price: float,
+    prof: Dict[str, Any],
+    liq: Dict[str, Any],
+    mom: float,
+    pd_: Optional[Dict[str, Any]],
+) -> Optional[Dict[str, Any]]:
     t4 = D["4h"]["trend"]
     t1 = D["1h"]["trend"]
     t15 = D["15m"]["trend"]
-    mom = _candle_momentum(D)
-    pd_ = premium_discount(D, price)
+
+    if side == "SHORT":
+        if mom > -0.65 or (t4 == "UP" and t1 == "UP"):
+            return None
+    else:
+        if mom < 0.65 or (t4 == "DOWN" and t1 == "DOWN"):
+            return None
 
     pen = float(prof.get("sweep_pen_atr", 0.06))
     buf_atr = float(prof.get("sl_buf_atr", 0.40))
     atr15 = max(float(D["15m"]["atr"]), price * 1e-4)
 
-    desired_side: Optional[str] = None
-    if mom <= -0.65 and (t4 == "DOWN" or t1 == "DOWN" or t15 == "DOWN"):
-        desired_side = "SHORT"
-    elif mom >= 0.65 and (t4 == "UP" or t1 == "UP" or t15 == "UP"):
-        desired_side = "LONG"
+    lit_obj = detect_lit_inducement(D["15m"], side, 20, pen) or detect_lit_inducement(D["5m"], side, 20, pen)
+    sweep_obj = detect_sweep(D["15m"], side, 24, pen) or detect_sweep(D["5m"], side, 24, pen)
+    mss_obj = detect_displacement_mss(D["15m"], side, sweep_obj) or detect_displacement_mss(D["5m"], side, sweep_obj)
+    zone = pick_ict_zone([D["15m"], D["5m"]], side, price)
 
-    if not desired_side:
+    # Require real structural trigger (sweep, LIT, or MSS) rather than momentum alone
+    if not (lit_obj or sweep_obj or mss_obj):
         return None
 
-    lit_obj = detect_lit_inducement(D["15m"], desired_side, 20, pen) or detect_lit_inducement(
-        D["5m"], desired_side, 20, pen
-    )
-    sweep_obj = detect_sweep(D["15m"], desired_side, 24, pen) or detect_sweep(
-        D["5m"], desired_side, 24, pen
-    )
-    mss_obj = detect_displacement_mss(D["15m"], desired_side, sweep_obj) or detect_displacement_mss(
-        D["5m"], desired_side, sweep_obj
-    )
-    zone = pick_ict_zone([D["15m"], D["5m"]], desired_side, price)
+    geom = _structural_entry_and_sl(side, price, atr15, buf_atr, zone, sweep_obj, lit_obj)
+    if not geom:
+        return None
+    entry, sl, risk_pct, entry_basis = geom
 
-    if desired_side == "SHORT":
-        entry = price
-        if zone:
-            z_mid = (float(zone["bottom"]) + float(zone["top"])) / 2.0
-            if z_mid >= price and abs(z_mid - price) / price * 100.0 <= MAX_SNIPER_ENTRY_DIST_PCT:
-                entry = 0.7 * price + 0.3 * z_mid
-        sl = max(entry * (1.0 + max(MIN_STOP_PCT, 0.85) / 100.0), entry + (1.0 + buf_atr) * atr15)
-        if sweep_obj and float(sweep_obj.get("extreme", 0.0)) > entry:
-            sl = max(sl, float(sweep_obj["extreme"]) + 0.25 * atr15)
-        if lit_obj and float(lit_obj.get("extreme", 0.0)) > entry:
-            sl = max(sl, float(lit_obj["extreme"]) + 0.25 * atr15)
-        raw_sl = sl
-        if (raw_sl - entry) / entry * 100.0 > MAX_STOP_PCT:
-            return None
-        risk_pct = max(MIN_STOP_PCT, abs(raw_sl - entry) / entry * 100.0)
-        sl = entry * (1.0 + risk_pct / 100.0)
-    else:
-        entry = price
-        if zone:
-            z_mid = (float(zone["bottom"]) + float(zone["top"])) / 2.0
-            if z_mid <= price and abs(z_mid - price) / price * 100.0 <= MAX_SNIPER_ENTRY_DIST_PCT:
-                entry = 0.7 * price + 0.3 * z_mid
-        sl = min(entry * (1.0 - max(MIN_STOP_PCT, 0.85) / 100.0), entry - (1.0 + buf_atr) * atr15)
-        if sweep_obj and 0.0 < float(sweep_obj.get("extreme", 0.0)) < entry:
-            sl = min(sl, float(sweep_obj["extreme"]) - 0.25 * atr15)
-        if lit_obj and 0.0 < float(lit_obj.get("extreme", 0.0)) < entry:
-            sl = min(sl, float(lit_obj["extreme"]) - 0.25 * atr15)
-        raw_sl = sl
-        if (entry - raw_sl) / entry * 100.0 > MAX_STOP_PCT:
-            return None
-        risk_pct = max(MIN_STOP_PCT, abs(entry - raw_sl) / entry * 100.0)
-        sl = entry * (1.0 - risk_pct / 100.0)
-
-    tp1, tp2, tp3, rr1, rr2, rr3 = _build_multi_targets(desired_side, entry, risk_pct, liq)
+    tp1, tp2, tp3, rr1, rr2, rr3 = _build_multi_targets(side, entry, risk_pct, liq)
     if rr1 is None or rr1 < MIN_NET_RR:
         return None
-    if not _valid_entry_geometry(desired_side, price, entry, sl, tp1):
+    if not _valid_entry_geometry(side, price, entry, sl, tp1):
         return None
 
     gate = evaluate_sniper_gate(
-        side=desired_side,
+        side=side,
         price=price,
         entry=entry,
         t4=t4,
@@ -532,14 +554,15 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not gate["passed"]:
         return None
 
-    status = _describe_action_status(desired_side, price, entry, lit_obj)
-    analysis_fa = _build_trader_analysis(
-        desired_side,
+    status = _describe_action_status(side, price, entry, entry_basis)
+    analysis_fa = _build_evidence_analysis(
+        side,
         t4,
         t1,
         t15,
         mom,
         entry,
+        entry_basis,
         sl,
         tp1,
         tp2,
@@ -548,12 +571,11 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         sweep_obj,
         mss_obj,
         lit_obj,
-        zone,
         rr1,
         gate["quality_score"],
     )
     return {
-        "side": desired_side,
+        "side": side,
         "entry": entry,
         "sl": sl,
         "tp1": tp1,
@@ -569,6 +591,31 @@ def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         "sniper_score": gate["quality_score"],
         "analysis_fa": analysis_fa,
     }
+
+
+def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Evaluate both LONG and SHORT symmetrically and pick the higher-quality valid setup."""
+    D = raw["D"]
+    price = float(raw["price"])
+    if not is_finite(price) or price <= 0:
+        return None
+
+    prof = raw.get("prof", {})
+    liq = raw.get("liq") or {}
+    mom = _candle_momentum(D)
+    pd_ = premium_discount(D, price)
+
+    candidates: List[Dict[str, Any]] = []
+    for side in ("LONG", "SHORT"):
+        cand = _evaluate_direction_candidate(side, D, price, prof, liq, mom, pd_)
+        if cand:
+            candidates.append(cand)
+
+    if not candidates:
+        return None
+
+    candidates.sort(key=lambda c: (float(c.get("sniper_score", 0.0)), float(c.get("rr1", 0.0))), reverse=True)
+    return candidates[0]
 
 
 def _compact_snapshot(r: Dict[str, Any]) -> Dict[str, Any]:
@@ -621,9 +668,9 @@ def _diff_with_memory(
         )
 
     if prev.get("has_setup") and not curr.get("has_setup"):
-        changes.append("ستاپ قبلی فیلتر/لغو شد (شرایط نقطه‌زن کامل نیست)")
+        changes.append("ستاپ قبلی فیلتر/لغو شد (شرایط ساختاری کامل نیست)")
     elif not prev.get("has_setup") and curr.get("has_setup"):
-        changes.append(f"ستاپ نقطه‌زن جدید {curr.get('side')} تایید شد")
+        changes.append(f"ستاپ تاییدشده جدید {curr.get('side')} ثبت شد")
     elif prev.get("has_setup") and curr.get("has_setup"):
         if prev.get("side") != curr.get("side"):
             changes.append(f"تغییر جهت از {prev.get('side')} به {curr.get('side')}")
@@ -656,7 +703,7 @@ def format_memory_report(
     shown = [x for x in items if (x["changes"] or not only_changed)]
     active_count = sum(1 for x in items if x["curr"].get("has_setup"))
     lines: List[str] = [
-        f"🎯 <b>گزارش نقطه‌زن واچ‌لیست + LIT (5m/15m/1H/4H)</b> — {local_now()}",
+        f"🎯 <b>گزارش تحلیلی واچ‌لیست + LIT (5m/15m/1H/4H)</b> — {local_now()}",
         f"تحت نظر: <b>{len(items)}</b> | ستاپ تاییدشده: <b>{active_count}</b> | حداقل RR خالص: <b>{MIN_NET_RR:.2f}</b>",
     ]
 
@@ -693,19 +740,19 @@ def format_memory_report(
                 f"SL: <code>{fmt_price(float(curr['sl']))}</code> | "
                 f"TP1: <code>{fmt_price(float(curr['tp1']))}</code>{rr_txt}{tp2_txt}{tp3_txt}"
             )
-            lines.append(f"• شرط ورود و اقدام: {html.escape(str(curr['status']))}")
-            lines.append(f"• تحلیل شفاف: {html.escape(str(curr['analysis_fa']))}")
+            lines.append(f"• وضعیت اقدام: {html.escape(str(curr['status']))}")
+            lines.append(f"• تحلیل: {html.escape(str(curr['analysis_fa']))}")
         else:
-            lines.append("• جهت و سطوح: بدون ستاپ نقطه‌زن تاییدشده")
-            lines.append("• شرط ورود و اقدام: معامله نکنید؛ منتظر همگرایی ساختار و کندل تایید بمانید")
+            lines.append("• جهت و سطوح: بدون ستاپ تاییدشده")
+            lines.append("• وضعیت اقدام: بدون ورود؛ منتظر شکل‌گیری شواهد ساختاری معتبر بمانید")
             if curr.get("analysis_fa"):
-                lines.append(f"• تحلیل شفاف: {html.escape(str(curr['analysis_fa']))}")
+                lines.append(f"• تحلیل: {html.escape(str(curr['analysis_fa']))}")
 
     return "\n".join(lines)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Sniper watchlist scanner with persistent JSON memory")
+    ap = argparse.ArgumentParser(description="Evidence-driven watchlist scanner with persistent JSON memory")
     ap.add_argument("--symbols", default="", help="Comma-separated symbols to add/scan")
     ap.add_argument("--memory-file", default=DEFAULT_MEMORY_FILE)
     ap.add_argument("--only-changed", action="store_true", help="Report only symbols with changes")
