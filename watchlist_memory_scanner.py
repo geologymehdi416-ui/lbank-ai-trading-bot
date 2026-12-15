@@ -1,12 +1,21 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-watchlist_memory_scanner.py (structure-first, zero-fake-levels, evidence-driven)
----------------------------------------------------------------------------------
+watchlist_memory_scanner.py  (v5)
+---------------------------------
 Analysis-only stateful watchlist scanner (NO order execution).
-Evaluates both LONG and SHORT purely on observed chart evidence (LIT, Sweep,
-MSS, ICT zones, wave position, momentum) without fabricating arbitrary levels
-or boilerplate narratives.
+
+v5 changes (shared sniper_filter.py is NOT modified):
+  1. Targets come only from real structure (swing BSL/SSL on 15m/1H/4H).
+     No fixed risk multiples. If no real target gives net RR >= MIN_NET_RR the
+     setup is rejected.
+  2. LIT alone is never a trigger (needs a real zone), LIT needs a larger
+     penetration, counter-HTF and anti-BTC setups need full Sweep+MSS.
+  3. Outcome journal: every signal is stored and later resolved on candle data
+     (entry fill / SL / TP1..TP3, conservative same-candle rule). The report
+     shows win-rate and average R so profitability can actually be measured.
+  4. Real rejection reasons per side, tolerance for "changes", compact lines
+     for unchanged setups.
 """
 from __future__ import annotations
 
@@ -56,7 +65,13 @@ DEFAULT_WATCHLIST = os.getenv(
 )
 LBANK_FUTURES_BASE = os.getenv("LBANK_FUTURES_BASE_URL", "https://fapi.lbkex.com").rstrip("/")
 MIN_NET_RR = float(os.getenv("MIN_NET_RR", "1.60"))
+MAX_TP_RR = float(os.getenv("MAX_TP_RR", "12.0"))
 MAX_SNIPER_ENTRY_DIST_PCT = float(os.getenv("MAX_SNIPER_ENTRY_DIST_PCT", "1.20"))
+LIT_MIN_PEN_ATR = float(os.getenv("LIT_MIN_PEN_ATR", "0.20"))
+MIN_CHANGE_PCT = float(os.getenv("MIN_CHANGE_PCT", "0.15"))
+JOURNAL_EXPIRE_HOURS = float(os.getenv("JOURNAL_EXPIRE_HOURS", "12"))
+JOURNAL_MAX_OPEN_HOURS = float(os.getenv("JOURNAL_MAX_OPEN_HOURS", "72"))
+JOURNAL_KEEP = int(os.getenv("JOURNAL_KEEP", "300"))
 
 FUTURES_TF_MAP = {
     "5m": ("5m", 300),
@@ -64,6 +79,8 @@ FUTURES_TF_MAP = {
     "1h": ("1h", 3600),
     "4h": ("4h", 14400),
 }
+
+SIDE_FA = {"LONG": "لانگ", "SHORT": "شورت"}
 
 
 def to_plain(text: str) -> str:
@@ -102,7 +119,7 @@ def _fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Can
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/4.0-evidence"})
+            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/5.0"})
             with urllib.request.urlopen(req, timeout=10.0) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             rows_raw = payload.get("data") if isinstance(payload, dict) else payload
@@ -340,37 +357,58 @@ def _structural_entry_and_sl(
     return entry, sl, risk_pct, entry_basis
 
 
-def _build_multi_targets(
-    side: str,
-    entry: float,
-    risk_pct: float,
-    liq: Dict[str, Any],
-) -> Tuple[float, float, Optional[float], Optional[float], Optional[float], Optional[float]]:
+# --------------------------------------------------------------------------- #
+# 1) Real structural targets (no fixed risk multiples)
+# --------------------------------------------------------------------------- #
+def _structural_targets(
+    D: Dict[str, Any], side: str, entry: float, risk_pct: float
+) -> List[Tuple[str, float, float]]:
+    """
+    Targets are real opposing liquidity: swing highs (LONG) / swing lows (SHORT)
+    on 15m, 1H and 4H. TP1 is the nearest level with net RR >= MIN_NET_RR;
+    TP2/TP3 are further levels spaced at least 0.45R apart. Fewer than three
+    targets is fine; none means the setup is rejected.
+    """
     cost = 2.0 * FEE_PCT
-    if side == "SHORT":
-        tp1 = entry * (1.0 - max(1.05, 1.95 * risk_pct) / 100.0)
-        tp2 = entry * (1.0 - max(1.65, 2.95 * risk_pct) / 100.0)
-        ssl = liq.get("ssl")
-        if ssl and is_finite(ssl) and float(ssl) < tp2 * 0.998:
-            tp3: Optional[float] = float(ssl)
-        else:
-            tp3 = entry * (1.0 - max(2.40, 4.20 * risk_pct) / 100.0)
-    else:
-        tp1 = entry * (1.0 + max(1.05, 1.95 * risk_pct) / 100.0)
-        tp2 = entry * (1.0 + max(1.65, 2.95 * risk_pct) / 100.0)
-        bsl = liq.get("bsl")
-        if bsl and is_finite(bsl) and float(bsl) > tp2 * 1.002:
-            tp3 = float(bsl)
-        else:
-            tp3 = entry * (1.0 + max(2.40, 4.20 * risk_pct) / 100.0)
+    long = side == "LONG"
+    cands: List[Tuple[str, float]] = []
+    for tf_name, tf_lbl in (("15m", "15m"), ("1h", "1H"), ("4h", "4H")):
+        d = D.get(tf_name)
+        if not d:
+            continue
+        pts = d["highs"] if long else d["lows"]
+        for _, p in pts:
+            p = float(p)
+            if (long and p > entry) or ((not long) and p < entry):
+                cands.append(("%s %s" % ("BSL" if long else "SSL", tf_lbl), p))
+    cands.sort(key=lambda x: abs(x[1] - entry))
 
-    def _rr(tp: Optional[float]) -> Optional[float]:
-        if tp is None or not is_finite(tp) or entry <= 0:
-            return None
-        dist = abs(tp - entry) / entry * 100.0
-        return (dist - cost) / max(0.1, risk_pct + cost)
+    def net_rr(t: float) -> float:
+        dist = abs(t - entry) / entry * 100.0
+        return (dist - cost) / (risk_pct + cost)
 
-    return tp1, tp2, tp3, _rr(tp1), _rr(tp2), _rr(tp3)
+    min_step = max(0.30, 0.45 * risk_pct)
+    out: List[Tuple[str, float, float]] = []
+    last_dist = 0.0
+    seen = set()
+    for lbl, lvl in cands:
+        rr = net_rr(lvl)
+        if not out and rr < MIN_NET_RR:
+            continue
+        if rr > MAX_TP_RR:
+            continue
+        dist = abs(lvl - entry) / entry * 100.0
+        if out and dist < last_dist + min_step:
+            continue
+        key = round(lvl, 10)
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append((lbl, lvl, rr))
+        last_dist = dist
+        if len(out) == 3:
+            break
+    return out
 
 
 def _describe_action_status(
@@ -391,6 +429,26 @@ def _describe_action_status(
     return f"قیمت {diff_pct:.2f}% پایین‌تر از سطح {fmt_price(entry)} قرار دارد؛ بدون بازگشت و تایید وارد نشوید."
 
 
+def _btc_context(raw_btc: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if not raw_btc:
+        return {"ok": False, "t4": "RANGE", "t1": "RANGE"}
+    D = raw_btc["D"]
+    return {"ok": True, "t4": D["4h"]["trend"], "t1": D["1h"]["trend"]}
+
+
+def _btc_alignment(ctx: Optional[Dict[str, Any]], side: str, symbol: str) -> int:
+    """+1 aligned with BTC, -1 against BTC, 0 neutral/unknown."""
+    if not ctx or not ctx.get("ok") or symbol.upper().startswith("BTC_"):
+        return 0
+    want, opp = ("UP", "DOWN") if side == "LONG" else ("DOWN", "UP")
+    t4, t1 = ctx["t4"], ctx["t1"]
+    if t1 == want and t4 != opp:
+        return 1
+    if t1 == opp and t4 != want:
+        return -1
+    return 0
+
+
 def _build_evidence_analysis(
     side: str,
     t4: str,
@@ -400,84 +458,40 @@ def _build_evidence_analysis(
     entry: float,
     entry_basis: str,
     sl: float,
-    tp1: float,
-    tp2: Optional[float],
-    tp3: Optional[float],
+    targets: List[Tuple[str, float, float]],
     pd_: Optional[Dict[str, Any]],
     sweep_obj: Optional[Dict[str, Any]],
     mss_obj: Optional[Dict[str, Any]],
     lit_obj: Optional[Dict[str, Any]],
-    rr1: float,
+    zone: Optional[Dict[str, Any]],
+    counter: bool,
+    btc_align: int,
     sniper_score: float,
 ) -> str:
-    side_fa = "LONG" if side == "LONG" else "SHORT"
     tr_summary = f"4H:{TREND_FA.get(t4, t4)}، 1H:{TREND_FA.get(t1, t1)}، 15m:{TREND_FA.get(t15, t15)}"
     evidence: List[str] = []
-    if lit_obj:
-        evidence.append(f"LIT در {lit_obj['tf']} روی {fmt_price(float(lit_obj['inducement_level']))}")
     if sweep_obj:
         evidence.append(f"سوئیپ {sweep_obj['pool_type']} در {sweep_obj['tf']}")
+    if lit_obj:
+        evidence.append(f"LIT در {lit_obj['tf']} روی {fmt_price(float(lit_obj['inducement_level']))}")
     if mss_obj:
         evidence.append(f"MSS در {mss_obj['tf']}")
-
+    if zone:
+        evidence.append(f"زون {zone['kind']} ({zone['tf']})")
     ev_txt = "، ".join(evidence) if evidence else "محرک محدود"
     pd_txt = (
-        f"موقعیت موج: {pd_.get('zone', '')} ({float(pd_['pos']):.0f}%)."
+        f"موقعیت موج: {pd_.get('zone', '')} ({float(pd_['pos']):.0f}%). "
         if pd_ and is_finite(pd_.get("pos"))
         else ""
     )
-    tps = f"TP1={fmt_price(tp1)} (RR {rr1:.2f})"
-    if tp2 and is_finite(tp2):
-        tps += f"، TP2={fmt_price(tp2)}"
-    if tp3 and is_finite(tp3):
-        tps += f"، TP3={fmt_price(tp3)}"
-
-    inv = f"ابطال با کلوز فراتر از SL ({fmt_price(sl)})."
+    mode = "خلاف روند HTF؛ ریسک را نصف کنید. " if counter else ""
+    btc_txt = {1: "هم‌جهت با BTC. ", -1: "خلاف BTC (فقط به‌خاطر Sweep+MSS کامل). ", 0: ""}[btc_align]
+    tps = "، ".join(f"TP{i}={fmt_price(lvl)} [{lbl}] (RR {rr:.2f})" for i, (lbl, lvl, rr) in enumerate(targets, 1))
     return (
-        f"جهت {side_fa} با امتیاز {sniper_score:.1f} | روند {tr_summary} | مومنتوم {mom:+.2f} | "
-        f"شواهد: {ev_txt}. {pd_txt} سطح ورود بر اساس {entry_basis}: {fmt_price(entry)}، "
-        f"SL: {fmt_price(sl)}، {tps}. {inv}"
+        f"جهت {SIDE_FA[side]} با امتیاز {sniper_score:.1f} | روند {tr_summary} | مومنتوم {mom:+.2f} | "
+        f"شواهد: {ev_txt}. {pd_txt}{mode}{btc_txt}ورود بر اساس {entry_basis}: {fmt_price(entry)}، "
+        f"SL: {fmt_price(sl)}، {tps}. ابطال با کلوز 15m فراتر از SL."
     ).strip()
-
-
-def _transparent_watch_note(raw: Dict[str, Any], plan: Optional[Dict[str, Any]]) -> str:
-    """Strictly factual per-coin observation explaining either the active setup or why no setup is emitted."""
-    if plan and plan.get("analysis_fa"):
-        return str(plan["analysis_fa"])
-
-    D = raw["D"]
-    price = float(raw.get("price", 0.0))
-    t4 = D["4h"]["trend"]
-    t1 = D["1h"]["trend"]
-    t15 = D["15m"]["trend"]
-    mom = _candle_momentum(D)
-    pd_ = premium_discount(D, price)
-    prof = raw.get("prof", {})
-    pen = float(prof.get("sweep_pen_atr", 0.06))
-
-    found_signals: List[str] = []
-    for s_name in ("LONG", "SHORT"):
-        sw = detect_sweep(D["15m"], s_name, 24, pen) or detect_sweep(D["5m"], s_name, 24, pen)
-        lt = detect_lit_inducement(D["15m"], s_name, 20, pen) or detect_lit_inducement(D["5m"], s_name, 20, pen)
-        ms = detect_displacement_mss(D["15m"], s_name, sw) or detect_displacement_mss(D["5m"], s_name, sw)
-        parts_s = []
-        if lt:
-            parts_s.append(f"LIT({lt['tf']})")
-        if sw:
-            parts_s.append(f"Sweep {sw['pool_type']}({sw['tf']})")
-        if ms:
-            parts_s.append(f"MSS({ms['tf']})")
-        if parts_s:
-            found_signals.append(f"{s_name}: " + "+".join(parts_s))
-
-    tr_txt = f"4H:{TREND_FA.get(t4, t4)} / 1H:{TREND_FA.get(t1, t1)} / 15m:{TREND_FA.get(t15, t15)}"
-    pd_part = f" | ناحیه موج: {pd_.get('zone', '')} ({float(pd_['pos']):.0f}%)" if pd_ and is_finite(pd_.get("pos")) else ""
-    sig_part = f"شواهد دیده‌شده: {' ; '.join(found_signals)}." if found_signals else "سوئیپ، LIT یا MSS فعالِ قابل‌اتکا در بازه فعلی ثبت نشده است."
-
-    return (
-        f"روند {tr_txt} | مومنتوم {mom:+.2f}{pd_part}. {sig_part} "
-        f"به دلیل نبود همگرایی کامل ساختاری/نقطه ورود واقعی یا RR کافی، ورود صادر نشده است."
-    )
 
 
 def _valid_entry_geometry(side: str, price: float, entry: float, sl: float, tp1: float) -> bool:
@@ -492,47 +506,51 @@ def _valid_entry_geometry(side: str, price: float, entry: float, sl: float, tp1:
 
 def _evaluate_direction_candidate(
     side: str,
+    symbol: str,
     D: Dict[str, Any],
     price: float,
     prof: Dict[str, Any],
-    liq: Dict[str, Any],
     mom: float,
     pd_: Optional[Dict[str, Any]],
-) -> Optional[Dict[str, Any]]:
+    btc_ctx: Optional[Dict[str, Any]],
+) -> Tuple[Optional[Dict[str, Any]], str]:
+    """Returns (setup, "") or (None, real_reason)."""
     t4 = D["4h"]["trend"]
     t1 = D["1h"]["trend"]
     t15 = D["15m"]["trend"]
 
     if side == "SHORT":
         if mom > -0.65 or (t4 == "UP" and t1 == "UP"):
-            return None
+            return None, "مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند"
     else:
         if mom < 0.65 or (t4 == "DOWN" and t1 == "DOWN"):
-            return None
+            return None, "مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند"
 
     pen = float(prof.get("sweep_pen_atr", 0.06))
+    lit_pen = max(pen, LIT_MIN_PEN_ATR)
     buf_atr = float(prof.get("sl_buf_atr", 0.40))
     atr15 = max(float(D["15m"]["atr"]), price * 1e-4)
 
-    lit_obj = detect_lit_inducement(D["15m"], side, 20, pen) or detect_lit_inducement(D["5m"], side, 20, pen)
+    lit_obj = detect_lit_inducement(D["15m"], side, 20, lit_pen) or detect_lit_inducement(D["5m"], side, 20, lit_pen)
     sweep_obj = detect_sweep(D["15m"], side, 24, pen) or detect_sweep(D["5m"], side, 24, pen)
     mss_obj = detect_displacement_mss(D["15m"], side, sweep_obj) or detect_displacement_mss(D["5m"], side, sweep_obj)
     zone = pick_ict_zone([D["15m"], D["5m"]], side, price)
 
-    # Require real structural trigger (sweep, LIT, or MSS) rather than momentum alone
-    if not (lit_obj or sweep_obj or mss_obj):
-        return None
+    # LIT or MSS alone is noise: they count only together with a real zone.
+    if not (sweep_obj or (lit_obj and zone) or (mss_obj and zone)):
+        return None, "محرک معتبر نیست (Sweep یا LIT+زون یا MSS+زون دیده نشد)"
 
     geom = _structural_entry_and_sl(side, price, atr15, buf_atr, zone, sweep_obj, lit_obj)
     if not geom:
-        return None
+        return None, "ورود/حد ضرر ساختاری با ریسک %.2f تا %.1f%% پیدا نشد" % (MIN_STOP_PCT, MAX_STOP_PCT)
     entry, sl, risk_pct, entry_basis = geom
 
-    tp1, tp2, tp3, rr1, rr2, rr3 = _build_multi_targets(side, entry, risk_pct, liq)
-    if rr1 is None or rr1 < MIN_NET_RR:
-        return None
+    targets = _structural_targets(D, side, entry, risk_pct)
+    if not targets:
+        return None, "هدف ساختاری (نقدینگی مقابل) با RR خالص حداقل %.2f پیدا نشد" % MIN_NET_RR
+    tp1 = targets[0][1]
     if not _valid_entry_geometry(side, price, entry, sl, tp1):
-        return None
+        return None, "هندسه ورود/SL/TP نامعتبر یا ورود دورتر از حد مجاز"
 
     gate = evaluate_sniper_gate(
         side=side,
@@ -552,207 +570,456 @@ def _evaluate_direction_candidate(
         max_entry_dist_pct=MAX_SNIPER_ENTRY_DIST_PCT,
     )
     if not gate["passed"]:
-        return None
+        return None, str(gate["reason"])
 
-    status = _describe_action_status(side, price, entry, entry_basis)
+    opp = "DOWN" if side == "LONG" else "UP"
+    confluence = bool(sweep_obj and mss_obj)
+    counter = (t4 == opp) or (t1 == opp)
+    if counter and not confluence:
+        return None, "خلاف روند 4H/1H و بدون Sweep+MSS کامل"
+    btc_align = _btc_alignment(btc_ctx, side, symbol)
+    if btc_align == -1 and not confluence:
+        return None, "خلاف جهت BTC و بدون Sweep+MSS کامل"
+
+    score = float(gate["quality_score"]) + (1.0 if btc_align == 1 else 0.0) - (1.5 if counter else 0.0)
     analysis_fa = _build_evidence_analysis(
-        side,
-        t4,
-        t1,
-        t15,
-        mom,
-        entry,
-        entry_basis,
-        sl,
-        tp1,
-        tp2,
-        tp3,
-        pd_,
-        sweep_obj,
-        mss_obj,
-        lit_obj,
-        rr1,
-        gate["quality_score"],
+        side, t4, t1, t15, mom, entry, entry_basis, sl, targets, pd_,
+        sweep_obj, mss_obj, lit_obj, zone, counter, btc_align, score,
     )
+    labels = [t[0] for t in targets] + [None] * (3 - len(targets))
+    levels = [t[1] for t in targets] + [None] * (3 - len(targets))
+    rrs = [t[2] for t in targets] + [None] * (3 - len(targets))
     return {
         "side": side,
         "entry": entry,
         "sl": sl,
-        "tp1": tp1,
-        "tp2": tp2,
-        "tp3": tp3,
-        "rr1": rr1,
-        "rr2": rr2,
-        "rr3": rr3,
-        "status": status,
+        "risk_pct": risk_pct,
+        "tp1": levels[0], "tp2": levels[1], "tp3": levels[2],
+        "rr1": rrs[0], "rr2": rrs[1], "rr3": rrs[2],
+        "tp_labels": labels,
+        "status": _describe_action_status(side, price, entry, entry_basis),
         "sweep": sweep_obj,
         "mss": mss_obj,
         "lit": lit_obj,
-        "sniper_score": gate["quality_score"],
+        "counter": counter,
+        "sniper_score": round(score, 2),
         "analysis_fa": analysis_fa,
-    }
+    }, ""
 
 
-def _evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """Evaluate both LONG and SHORT symmetrically and pick the higher-quality valid setup."""
+def _evaluate_setup(
+    raw: Dict[str, Any], btc_ctx: Optional[Dict[str, Any]] = None
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, str]]:
+    """Evaluate LONG and SHORT symmetrically; return (best setup or None, reasons per rejected side)."""
     D = raw["D"]
     price = float(raw["price"])
     if not is_finite(price) or price <= 0:
-        return None
+        return None, {"LONG": "قیمت نامعتبر", "SHORT": "قیمت نامعتبر"}
 
+    symbol = str(raw.get("symbol", ""))
     prof = raw.get("prof", {})
-    liq = raw.get("liq") or {}
     mom = _candle_momentum(D)
     pd_ = premium_discount(D, price)
 
     candidates: List[Dict[str, Any]] = []
+    reasons: Dict[str, str] = {}
     for side in ("LONG", "SHORT"):
-        cand = _evaluate_direction_candidate(side, D, price, prof, liq, mom, pd_)
+        cand, why = _evaluate_direction_candidate(side, symbol, D, price, prof, mom, pd_, btc_ctx)
         if cand:
             candidates.append(cand)
+        else:
+            reasons[side] = why
 
     if not candidates:
-        return None
+        return None, reasons
+    candidates.sort(key=lambda c: (float(c.get("sniper_score", 0.0)), float(c.get("rr1") or 0.0)), reverse=True)
+    return candidates[0], reasons
 
-    candidates.sort(key=lambda c: (float(c.get("sniper_score", 0.0)), float(c.get("rr1", 0.0))), reverse=True)
-    return candidates[0]
+
+def _transparent_watch_note(raw: Dict[str, Any], plan: Optional[Dict[str, Any]], reasons: Dict[str, str]) -> str:
+    """Per-coin factual note: the active setup, or the real reason there is none."""
+    if plan and plan.get("analysis_fa"):
+        return str(plan["analysis_fa"])
+
+    D = raw["D"]
+    price = float(raw.get("price", 0.0))
+    t4, t1, t15 = D["4h"]["trend"], D["1h"]["trend"], D["15m"]["trend"]
+    mom = _candle_momentum(D)
+    pd_ = premium_discount(D, price)
+    prof = raw.get("prof", {})
+    pen = float(prof.get("sweep_pen_atr", 0.06))
+
+    found: List[str] = []
+    for s_name in ("LONG", "SHORT"):
+        sw = detect_sweep(D["15m"], s_name, 24, pen) or detect_sweep(D["5m"], s_name, 24, pen)
+        ms = detect_displacement_mss(D["15m"], s_name, sw) or detect_displacement_mss(D["5m"], s_name, sw)
+        parts = []
+        if sw:
+            parts.append(f"Sweep {sw['pool_type']}({sw['tf']})")
+        if ms:
+            parts.append(f"MSS({ms['tf']})")
+        if parts:
+            found.append(f"{SIDE_FA[s_name]}: " + "+".join(parts))
+
+    tr_txt = f"4H:{TREND_FA.get(t4, t4)} / 1H:{TREND_FA.get(t1, t1)} / 15m:{TREND_FA.get(t15, t15)}"
+    pd_part = f" | ناحیه موج: {pd_.get('zone', '')} ({float(pd_['pos']):.0f}%)" if pd_ and is_finite(pd_.get("pos")) else ""
+    ev = f"شواهد: {' ; '.join(found)}." if found else "Sweep/MSS فعال دیده نشد."
+    why = "؛ ".join(f"{SIDE_FA[s]} — {r}" for s, r in reasons.items() if s in SIDE_FA)
+    return f"روند {tr_txt} | مومنتوم {mom:+.2f}{pd_part}. {ev} دلیل رد: {why}."
 
 
-def _compact_snapshot(r: Dict[str, Any]) -> Dict[str, Any]:
+# --------------------------------------------------------------------------- #
+# 3) Outcome journal (simulated on candles, conservative)
+# --------------------------------------------------------------------------- #
+def _journal(memory: Dict[str, Any]) -> Dict[str, Any]:
+    j = memory.setdefault("journal", {})
+    if not isinstance(j.get("open"), list):
+        j["open"] = []
+    if not isinstance(j.get("closed"), list):
+        j["closed"] = []
+    return j
+
+
+def _weights(e: Dict[str, Any]) -> List[float]:
+    if e.get("tp2") is None:
+        return [1.0]
+    if e.get("tp3") is None:
+        return [0.6, 0.4]
+    return [0.5, 0.3, 0.2]
+
+
+def _close(e: Dict[str, Any], outcome: str, r: float) -> Dict[str, Any]:
+    rec = {k: e[k] for k in ("id", "symbol", "side", "entry", "sl", "created_ts") if k in e}
+    rec.update(outcome=outcome, r=round(float(r), 3), closed_ts=int(time.time()))
+    return rec
+
+
+def _pick_series(D: Dict[str, Any], start_ts: float) -> Optional[Candles]:
+    """Finest candle series that still covers the time after start_ts."""
+    for tf in ("5m", "15m"):
+        d = D.get(tf)
+        if d and len(d["cs"]) and d["cs"].t[0] <= start_ts + 1:
+            return d["cs"]
+    return None
+
+
+def _advance_entry(e: Dict[str, Any], cs: Candles) -> Optional[Dict[str, Any]]:
+    """
+    Walk candles after e['last_eval_ts'].  Conservative rules:
+      * entry fills when a candle trades through the entry price;
+      * in the fill candle only the stop is checked;
+      * if SL and a target are both inside one candle, SL is assumed first;
+      * after TP1 the stop moves to entry; the remainder exits at break-even (minus costs).
+    Returns the closed record or None while the signal is still alive.
+    """
+    long = e["side"] == "LONG"
+    w = _weights(e)
+    entry, sl = float(e["entry"]), float(e["sl"])
+    created = float(e["created_ts"])
+    for i in range(len(cs)):
+        t = float(cs.t[i])
+        if t <= float(e.get("last_eval_ts", created - 1)):
+            continue
+        hi, lo = float(cs.h[i]), float(cs.l[i])
+        e["last_eval_ts"] = t
+
+        if e["status"] == "pending":
+            touched = lo <= entry <= hi
+            if not touched:
+                tp1 = float(e["tp1"])
+                if (long and hi >= tp1) or ((not long) and lo <= tp1):
+                    return _close(e, "MISSED", 0.0)
+                if t - created > JOURNAL_EXPIRE_HOURS * 3600.0:
+                    return _close(e, "EXPIRED", 0.0)
+                continue
+            e["status"] = "open"
+            e["entered_ts"] = t
+            if (long and lo <= sl) or ((not long) and hi >= sl):
+                return _close(e, "SL", -1.0)
+            continue
+
+        stage = int(e.get("stage", 0))
+        stop = entry if stage >= 1 else sl
+        stop_hit = (lo <= stop) if long else (hi >= stop)
+        if stop_hit:
+            if stage == 0:
+                return _close(e, "SL", -1.0)
+            rem = 1.0 - sum(w[:stage])
+            return _close(e, "TP%d+BE" % stage, float(e["realized"]) + rem * float(e["be_r"]))
+
+        while stage < len(w):
+            tp = float(e["tp%d" % (stage + 1)])
+            rr = float(e["rr%d" % (stage + 1)])
+            hit = (hi >= tp) if long else (lo <= tp)
+            if not hit:
+                break
+            e["realized"] = float(e["realized"]) + w[stage] * rr
+            stage += 1
+            e["stage"] = stage
+        if stage >= len(w):
+            return _close(e, "TP%d" % len(w), float(e["realized"]))
+
+        if t - float(e.get("entered_ts", t)) > JOURNAL_MAX_OPEN_HOURS * 3600.0:
+            return _close(e, "TIMEOUT", float(e["realized"]))
+    return None
+
+
+def _journal_update_symbol(journal: Dict[str, Any], sym: str, D: Dict[str, Any]) -> None:
+    still: List[Dict[str, Any]] = []
+    for e in journal["open"]:
+        if e.get("symbol") != sym:
+            still.append(e)
+            continue
+        cs = _pick_series(D, float(e.get("last_eval_ts", e["created_ts"])))
+        if cs is None:  # data gap: cannot resolve honestly
+            outcome = "EXPIRED" if e["status"] == "pending" else "TIMEOUT"
+            journal["closed"].append(_close(e, outcome, float(e.get("realized", 0.0))))
+            continue
+        rec = _advance_entry(e, cs)
+        if rec:
+            journal["closed"].append(rec)
+        else:
+            still.append(e)
+    journal["open"] = still
+    journal["closed"] = journal["closed"][-JOURNAL_KEEP:]
+
+
+def _journal_register(journal: Dict[str, Any], curr: Dict[str, Any]) -> None:
+    if not curr.get("has_setup"):
+        return
+    sym = curr["symbol"]
+    if any(e.get("symbol") == sym for e in journal["open"]):
+        return
+    risk = float(curr.get("risk_pct") or 0.0)
+    cost = 2.0 * FEE_PCT
+    now = int(time.time())
+    journal["open"].append(
+        {
+            "id": f"{sym}-{now}",
+            "symbol": sym,
+            "side": curr["side"],
+            "entry": curr["entry"],
+            "sl": curr["sl"],
+            "tp1": curr["tp1"], "tp2": curr.get("tp2"), "tp3": curr.get("tp3"),
+            "rr1": curr["rr1"], "rr2": curr.get("rr2"), "rr3": curr.get("rr3"),
+            "be_r": -cost / max(0.1, risk + cost),
+            "created_ts": now,
+            "last_eval_ts": now - 1,
+            "status": "pending",
+            "stage": 0,
+            "realized": 0.0,
+        }
+    )
+
+
+def _journal_stats(journal: Dict[str, Any]) -> Dict[str, Any]:
+    closed = journal.get("closed", [])
+    traded = [c for c in closed if c.get("outcome") not in ("EXPIRED", "MISSED")]
+    n = len(traded)
+    wins = sum(1 for c in traded if float(c.get("r", 0.0)) > 0)
+    total = sum(float(c.get("r", 0.0)) for c in traded)
+    return {
+        "n": n,
+        "wins": wins,
+        "winrate": (wins / n * 100.0) if n else 0.0,
+        "avg_r": (total / n) if n else 0.0,
+        "total_r": total,
+        "skipped": len(closed) - n,
+        "open": len(journal.get("open", [])),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Snapshot / diff / report
+# --------------------------------------------------------------------------- #
+def _r(x: Any, nd: int = 8) -> Optional[float]:
+    return round(float(x), nd) if x is not None and is_finite(x) else None
+
+
+def _compact_snapshot(r: Dict[str, Any], btc_ctx: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     D = r["D"]
-    plan = _evaluate_setup(r)
+    plan, reasons = _evaluate_setup(r, btc_ctx)
     sweep = (plan or {}).get("sweep") or {}
     lit = (plan or {}).get("lit") or {}
-    transparent_note = _transparent_watch_note(r, plan)
     return {
         "symbol": r["symbol"],
         "price": round(float(r["price"]), 8),
         "source": r.get("source", "LBank"),
-        "trends": {
-            "4h": D["4h"]["trend"],
-            "1h": D["1h"]["trend"],
-            "15m": D["15m"]["trend"],
-        },
+        "trends": {"4h": D["4h"]["trend"], "1h": D["1h"]["trend"], "15m": D["15m"]["trend"]},
         "has_setup": bool(plan),
         "side": plan.get("side") if plan else None,
-        "entry": round(float(plan["entry"]), 8) if plan and plan.get("entry") is not None else None,
-        "sl": round(float(plan["sl"]), 8) if plan and plan.get("sl") is not None else None,
-        "tp1": round(float(plan["tp1"]), 8) if plan and plan.get("tp1") is not None else None,
-        "tp2": round(float(plan["tp2"]), 8) if plan and plan.get("tp2") is not None else None,
-        "tp3": round(float(plan["tp3"]), 8) if plan and plan.get("tp3") is not None else None,
-        "rr1": round(float(plan["rr1"]), 2) if plan and plan.get("rr1") is not None else None,
+        "entry": _r(plan.get("entry")) if plan else None,
+        "sl": _r(plan.get("sl")) if plan else None,
+        "risk_pct": _r(plan.get("risk_pct"), 4) if plan else None,
+        "tp1": _r(plan.get("tp1")) if plan else None,
+        "tp2": _r(plan.get("tp2")) if plan else None,
+        "tp3": _r(plan.get("tp3")) if plan else None,
+        "rr1": _r(plan.get("rr1"), 2) if plan else None,
+        "rr2": _r(plan.get("rr2"), 2) if plan else None,
+        "rr3": _r(plan.get("rr3"), 2) if plan else None,
+        "tp_labels": plan.get("tp_labels") if plan else None,
         "status": plan.get("status") if plan else None,
+        "counter": bool(plan.get("counter")) if plan else False,
         "sweep_pool": sweep.get("pool_type"),
         "sweep_tf": sweep.get("tf"),
         "lit_tag": lit.get("tag"),
         "sniper_score": plan.get("sniper_score", 0.0) if plan else 0.0,
-        "analysis_fa": transparent_note,
+        "analysis_fa": _transparent_watch_note(r, plan, reasons),
         "last_seen_ts": int(time.time()),
     }
 
 
-def _diff_with_memory(
-    prev: Optional[Dict[str, Any]], curr: Dict[str, Any]
-) -> List[str]:
+def _moved(a: Optional[float], b: Optional[float], tol: float = MIN_CHANGE_PCT) -> bool:
+    if a is None or b is None:
+        return a != b
+    return abs(float(a) - float(b)) / max(abs(float(a)), 1e-12) * 100.0 > tol
+
+
+def _is_new_setup(prev: Optional[Dict[str, Any]], curr: Dict[str, Any]) -> bool:
+    if not curr.get("has_setup"):
+        return False
+    if not prev or not prev.get("has_setup"):
+        return True
+    return (
+        prev.get("side") != curr.get("side")
+        or _moved(prev.get("entry"), curr.get("entry"))
+        or _moved(prev.get("sl"), curr.get("sl"))
+    )
+
+
+def _diff_with_memory(prev: Optional[Dict[str, Any]], curr: Dict[str, Any]) -> List[str]:
     if not prev:
         return ["ثبت اولیه در حافظه"]
 
     changes: List[str] = []
     if prev.get("trends") != curr.get("trends"):
-        t_old = prev.get("trends") or {}
-        t_new = curr.get("trends") or {}
+        t_old, t_new = prev.get("trends") or {}, curr.get("trends") or {}
         changes.append(
-            f"روند (4h/1h/15m): "
+            "روند (4h/1h/15m): "
             f"{t_old.get('4h')}/{t_old.get('1h')}/{t_old.get('15m')} → "
             f"{t_new.get('4h')}/{t_new.get('1h')}/{t_new.get('15m')}"
         )
 
     if prev.get("has_setup") and not curr.get("has_setup"):
-        changes.append("ستاپ قبلی فیلتر/لغو شد (شرایط ساختاری کامل نیست)")
+        changes.append("ستاپ قبلی دیگر معتبر نیست")
     elif not prev.get("has_setup") and curr.get("has_setup"):
-        changes.append(f"ستاپ تاییدشده جدید {curr.get('side')} ثبت شد")
+        changes.append(f"ستاپ تاییدشده جدید {curr.get('side')}")
     elif prev.get("has_setup") and curr.get("has_setup"):
         if prev.get("side") != curr.get("side"):
             changes.append(f"تغییر جهت از {prev.get('side')} به {curr.get('side')}")
-        if prev.get("entry") != curr.get("entry"):
-            changes.append(
-                f"ورود: {fmt_price(float(prev['entry']))} → {fmt_price(float(curr['entry']))}"
-            )
-        if prev.get("sl") != curr.get("sl"):
-            changes.append(
-                f"حد ضرر: {fmt_price(float(prev['sl']))} → {fmt_price(float(curr['sl']))}"
-            )
-        if prev.get("status") != curr.get("status"):
-            changes.append(f"وضعیت اقدام: {prev.get('status')} → {curr.get('status')}")
+        if _moved(prev.get("entry"), curr.get("entry")):
+            changes.append(f"ورود: {fmt_price(float(prev['entry']))} → {fmt_price(float(curr['entry']))}")
+        if _moved(prev.get("sl"), curr.get("sl")):
+            changes.append(f"حد ضرر: {fmt_price(float(prev['sl']))} → {fmt_price(float(curr['sl']))}")
 
-    prev_sw = (prev.get("sweep_pool"), prev.get("sweep_tf"))
-    curr_sw = (curr.get("sweep_pool"), curr.get("sweep_tf"))
-    if curr.get("sweep_pool") and prev_sw != curr_sw:
+    if curr.get("sweep_pool") and (prev.get("sweep_pool"), prev.get("sweep_tf")) != (curr.get("sweep_pool"), curr.get("sweep_tf")):
         changes.append(f"سوئیپ جدید: {curr.get('sweep_pool')} ({curr.get('sweep_tf')})")
-
-    if curr.get("lit_tag") and prev.get("lit_tag") != curr.get("lit_tag"):
-        changes.append(f"الگوی LIT جدید: {curr.get('lit_tag')}")
-
     return changes
+
+
+def _trend_txt(tr: Dict[str, Any]) -> str:
+    return f"4H {TREND_FA.get(tr['4h'], tr['4h'])} | 1H {TREND_FA.get(tr['1h'], tr['1h'])} | 15m {TREND_FA.get(tr['15m'], tr['15m'])}"
+
+
+def _setup_block(curr: Dict[str, Any], changes: List[str]) -> List[str]:
+    sym = html.escape(curr["symbol"])
+    px = fmt_price(float(curr["price"]))
+    side_badge = "🟢 LONG" if curr.get("side") == "LONG" else "🔴 SHORT"
+    lit_badge = f" | ⚡ {html.escape(str(curr['lit_tag']))}" if curr.get("lit_tag") else ""
+    counter = " | ⚠️ خلاف روند HTF (ریسک نصف)" if curr.get("counter") else ""
+    lines = [
+        "",
+        f"📌 <b>{sym}</b> | قیمت: <code>{px}</code> | {html.escape(_trend_txt(curr['trends']))}",
+    ]
+    if changes:
+        lines.append("• تغییر: " + html.escape(" | ".join(changes)))
+    risk = f" (ریسک {float(curr['risk_pct']):.2f}%)" if curr.get("risk_pct") is not None else ""
+    lines.append(
+        f"• <b>{side_badge}</b>{lit_badge}{html.escape(counter)} | ورود: <code>{fmt_price(float(curr['entry']))}</code> | "
+        f"SL: <code>{fmt_price(float(curr['sl']))}</code>{risk}"
+    )
+    labels = curr.get("tp_labels") or [None, None, None]
+    for i in (1, 2, 3):
+        tp = curr.get(f"tp{i}")
+        if tp is None:
+            continue
+        rr = curr.get(f"rr{i}")
+        rr_txt = f" (RR {float(rr):.2f})" if rr is not None else ""
+        lbl = html.escape(str(labels[i - 1])) if labels[i - 1] else ""
+        lines.append(f"• TP{i} [{lbl}]: <code>{fmt_price(float(tp))}</code>{rr_txt}")
+    if curr.get("tp2") is None:
+        mgmt = "مدیریت: کل حجم در TP1 بسته شود."
+    elif curr.get("tp3") is None:
+        mgmt = "مدیریت: ۶۰٪ در TP1 و SL روی ورود؛ ۴۰٪ در TP2."
+    else:
+        mgmt = "مدیریت: ۵۰٪ در TP1 و SL روی ورود؛ ۳۰٪ در TP2؛ ۲۰٪ در TP3."
+    lines.append("• " + mgmt)
+    lines.append(f"• وضعیت اقدام: {html.escape(str(curr['status']))}")
+    lines.append(f"• تحلیل: {html.escape(str(curr['analysis_fa']))}")
+    return lines
 
 
 def format_memory_report(
     items: List[Dict[str, Any]],
     only_changed: bool = False,
+    stats: Optional[Dict[str, Any]] = None,
+    btc_ctx: Optional[Dict[str, Any]] = None,
 ) -> str:
-    shown = [x for x in items if (x["changes"] or not only_changed)]
     active_count = sum(1 for x in items if x["curr"].get("has_setup"))
+    btc_line = ""
+    if btc_ctx and btc_ctx.get("ok"):
+        btc_line = f" | BTC: 4H {TREND_FA.get(btc_ctx['t4'], btc_ctx['t4'])} / 1H {TREND_FA.get(btc_ctx['t1'], btc_ctx['t1'])}"
     lines: List[str] = [
-        f"🎯 <b>گزارش تحلیلی واچ‌لیست + LIT (5m/15m/1H/4H)</b> — {local_now()}",
-        f"تحت نظر: <b>{len(items)}</b> | ستاپ تاییدشده: <b>{active_count}</b> | حداقل RR خالص: <b>{MIN_NET_RR:.2f}</b>",
+        f"🎯 <b>گزارش تحلیلی واچ‌لیست (5m/15m/1H/4H)</b> — {local_now()}",
+        f"تحت نظر: <b>{len(items)}</b> | ستاپ تاییدشده: <b>{active_count}</b> | حداقل RR خالص: <b>{MIN_NET_RR:.2f}</b>{btc_line}",
     ]
+    if stats is not None:
+        if stats["n"] > 0:
+            lines.append(
+                f"📈 ژورنال (شبیه‌سازی روی کندل): {stats['n']} سیگنال بسته | برد {stats['winrate']:.0f}% | "
+                f"میانگین {stats['avg_r']:+.2f}R | مجموع {stats['total_r']:+.2f}R | باز/در انتظار: {stats['open']}"
+            )
+        else:
+            lines.append(f"📈 ژورنال: هنوز سیگنالی بسته نشده | باز/در انتظار: {stats['open']}")
 
-    if not shown:
+    shown = 0
+    for item in items:
+        curr, changes = item["curr"], item["changes"]
+        if curr.get("has_setup") and item.get("is_new"):
+            lines.extend(_setup_block(curr, changes))
+            shown += 1
+        elif curr.get("has_setup"):
+            if only_changed and not changes:
+                continue
+            lines.append("")
+            lines.append(
+                f"🔁 <b>{html.escape(curr['symbol'])}</b> ({fmt_price(float(curr['price']))}): ادامه ستاپ {html.escape(str(curr['side']))} "
+                f"بدون تغییر مهم | ورود {fmt_price(float(curr['entry']))} | SL {fmt_price(float(curr['sl']))} | TP1 {fmt_price(float(curr['tp1']))}"
+            )
+            shown += 1
+        else:
+            if only_changed and not changes:
+                continue
+            lines.append("")
+            lines.append(
+                f"⏸ <b>{html.escape(curr['symbol'])}</b> ({fmt_price(float(curr.get('price', 0.0)))}) | "
+                f"{html.escape(_trend_txt(curr['trends']))}"
+            )
+            if changes:
+                lines.append("• تغییر: " + html.escape(" | ".join(changes)))
+            lines.append("• " + html.escape(str(curr.get("analysis_fa", ""))))
+            shown += 1
+
+    if shown == 0:
         lines.append("")
         lines.append("⏸ در این نوبت تغییر جدیدی در ارزهای حافظه ثبت نشد.")
-        return "\n".join(lines)
-
-    for item in shown:
-        curr = item["curr"]
-        changes = item["changes"]
-        sym = html.escape(curr["symbol"])
-        px = fmt_price(float(curr["price"]))
-        tr = curr["trends"]
-        tr_txt = f"4H:{tr['4h']} | 1H:{tr['1h']} | 15m:{tr['15m']}"
-
-        lines.append("")
-        lines.append(f"📌 <b>{sym}</b> | قیمت: <code>{px}</code> | {html.escape(tr_txt)}")
-
-        if changes:
-            lines.append("• تغییر نسبت به قبل: " + html.escape(" | ".join(changes)))
-        else:
-            lines.append("• تغییر نسبت به قبل: بدون تغییر")
-
-        if curr.get("has_setup"):
-            side_badge = "🟢 LONG" if curr.get("side") == "LONG" else "🔴 SHORT"
-            lit_badge = f" | ⚡ {html.escape(str(curr['lit_tag']))}" if curr.get("lit_tag") else ""
-            rr_txt = f" (RR {float(curr['rr1']):.2f})" if curr.get("rr1") is not None else ""
-            tp2_txt = f" | TP2: <code>{fmt_price(float(curr['tp2']))}</code>" if curr.get("tp2") is not None else ""
-            tp3_txt = f" | TP3: <code>{fmt_price(float(curr['tp3']))}</code>" if curr.get("tp3") is not None else ""
-            lines.append(
-                f"• جهت و سطوح: <b>{side_badge}</b>{lit_badge} | "
-                f"ورود: <code>{fmt_price(float(curr['entry']))}</code> | "
-                f"SL: <code>{fmt_price(float(curr['sl']))}</code> | "
-                f"TP1: <code>{fmt_price(float(curr['tp1']))}</code>{rr_txt}{tp2_txt}{tp3_txt}"
-            )
-            lines.append(f"• وضعیت اقدام: {html.escape(str(curr['status']))}")
-            lines.append(f"• تحلیل: {html.escape(str(curr['analysis_fa']))}")
-        else:
-            lines.append("• جهت و سطوح: بدون ستاپ تاییدشده")
-            lines.append("• وضعیت اقدام: بدون ورود؛ منتظر شکل‌گیری شواهد ساختاری معتبر بمانید")
-            if curr.get("analysis_fa"):
-                lines.append(f"• تحلیل: {html.escape(str(curr['analysis_fa']))}")
-
+    lines.append("")
+    lines.append("⚠️ تحلیل آموزشی است، نه توصیه مالی. نتایج ژورنال شبیه‌سازی است (اگر SL و TP در یک کندل باشند، SL حساب می‌شود) و تضمینی برای سود آینده نیست.")
     return "\n".join(lines)
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Evidence-driven watchlist scanner with persistent JSON memory")
+    ap = argparse.ArgumentParser(description="Evidence-driven watchlist scanner with JSON memory and outcome journal")
     ap.add_argument("--symbols", default="", help="Comma-separated symbols to add/scan")
     ap.add_argument("--memory-file", default=DEFAULT_MEMORY_FILE)
     ap.add_argument("--only-changed", action="store_true", help="Report only symbols with changes")
@@ -767,6 +1034,7 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     memory = load_memory(args.memory_file)
     stored_symbols: Dict[str, Any] = memory.setdefault("symbols", {})
+    journal = _journal(memory)
 
     cli_symbols = [normalize_symbol(s) for s in args.symbols.split(",") if s.strip()]
     if cli_symbols:
@@ -776,14 +1044,24 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         symbols = [normalize_symbol(s) for s in DEFAULT_WATCHLIST.split(",") if s.strip()]
 
+    btc_raw: Optional[Dict[str, Any]] = None
+    try:
+        btc_raw = _analyze_with_futures_preference("BTC_USDT")
+    except Exception as exc:
+        log.warning("BTC context unavailable: %s", exc)
+    btc_ctx = _btc_context(btc_raw)
+
     analyzed_items: List[Dict[str, Any]] = []
     for sym in symbols:
         try:
-            raw = _analyze_with_futures_preference(sym)
-            curr = _compact_snapshot(raw)
+            raw = btc_raw if (sym == "BTC_USDT" and btc_raw) else _analyze_with_futures_preference(sym)
+            _journal_update_symbol(journal, sym, raw["D"])
+            curr = _compact_snapshot(raw, btc_ctx)
             prev = stored_symbols.get(sym)
             changes = _diff_with_memory(prev, curr)
-            analyzed_items.append({"prev": prev, "curr": curr, "changes": changes})
+            is_new = _is_new_setup(prev, curr)
+            _journal_register(journal, curr)
+            analyzed_items.append({"prev": prev, "curr": curr, "changes": changes, "is_new": is_new})
             stored_symbols[sym] = curr
         except Exception as exc:
             log.exception("failed analyzing %s", sym)
@@ -798,13 +1076,16 @@ def main(argv: Optional[List[str]] = None) -> int:
                         "analysis_fa": f"خطا در دریافت داده: {exc}",
                     },
                     "changes": [f"خطا: {exc}"],
+                    "is_new": False,
                 }
             )
 
     memory["updated_at"] = int(time.time())
     save_memory(args.memory_file, memory)
 
-    report = format_memory_report(analyzed_items, only_changed=args.only_changed)
+    report = format_memory_report(
+        analyzed_items, only_changed=args.only_changed, stats=_journal_stats(journal), btc_ctx=btc_ctx
+    )
     outbox: List[str] = []
     for chunk in split_message(report):
         outbox.append(to_plain(chunk))
