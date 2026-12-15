@@ -1,29 +1,37 @@
-name: Signal Scanner (every 2 hours)
+name: Hourly Signal Scanner
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: "5 */2 * * *"
+    - cron: "7 */2 * * *"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
-  group: signal-scanner
-  cancel-in-progress: false
+  group: signal-scanner-hourly-sync
+  cancel-in-progress: true
 
 jobs:
   scan:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - uses: actions/setup-python@v5
+      - name: Setup Python
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
 
       - name: Run signal scanner
         env:
@@ -31,10 +39,31 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TELEGRAM_SEND_FROM_SCANNER: "1"
           MIN_SEND_INTERVAL_SEC: "0"
-          SEND_EVERY_HOURS: "2"
-          MIN_SCORE: "70"
           TZ_OFFSET_HOURS: "3.5"
-          ACCOUNT_EQUITY_USDT: "1000"
-          RISK_PCT: "0.5"
+          SEND_STATE_FILE: .last_send_state.json
           REPORT_FILE: report.txt
-        run: python -u signal_scanner.py -v
+        run: |
+          set -e
+          python -u signal_scanner.py -v
+
+      - name: Save send state safely
+        if: always()
+        run: |
+          set -e
+          if [ ! -f ".last_send_state.json" ]; then
+            echo "No send state file to save."
+            exit 0
+          fi
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .last_send_state.json
+
+          if git diff --cached --quiet; then
+            echo "No send state changes."
+            exit 0
+          fi
+
+          git commit -m "chore: update last send state"
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
+          git push origin "HEAD:${GITHUB_REF_NAME}" || true
