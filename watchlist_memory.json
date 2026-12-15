@@ -1,144 +1,78 @@
 {
-  "updated_at": 1797322323,
+  "updated_at": 1797340780,
   "symbols": {
     "BTC_USDT": {
       "symbol": "BTC_USDT",
-      "price": 44068.37,
+      "price": 45825.08,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
         "1h": "DOWN",
-        "15m": "DOWN"
+        "15m": "UP"
       },
-      "has_setup": true,
-      "side": "SHORT",
-      "entry": 44099.0,
-      "sl": 44486.16428152,
-      "tp1": 43363.38786512,
-      "status": "قیمت روی محدوده ورود شورت است؛ کندل تایید نزولی بسته شده و آماده بررسی است",
-      "sweep_pool": "BSL+EQ",
-      "sweep_tf": "5m",
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
       "lit_tag": null,
-      "sniper_score": 11.91,
-      "analysis_fa": "ستاپ نقطه‌زن شورت (فروش) (هم‌راستا با روند کلان) | مومنتوم 5m/15m: -1.97 | امتیاز نقطه‌زن: 11.9. ساختار: سوئیپ BSL+EQ در 5m + MSS در 15m. ناحیه کلیدی: OB+FVG (5m). محدوده موج: دیسکانت (پایین) (15%). پلن: ورود 44099.00، حد ضرر 44486.16 و تارگت اول 43363.39 (RR خالص 1.55). ابطال: تثبیت بالای 44486.16.",
-      "last_seen_ts": 1797322197
+      "sniper_score": 0.0,
+      "analysis_fa": null,
+      "last_seen_ts": 1797340685
     },
     "ETH_USDT": {
       "symbol": "ETH_USDT",
-      "price": 1363.76,
+      "price": 1402.86,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
-        "1h": "DOWN",
-        "15m": "RANGE"
+        "1h": "UP",
+        "15m": "UP"
       },
       "has_setup": true,
-      "side": "SHORT",
-      "entry": 1368.0455,
-      "sl": 1385.2682456,
-      "tp1": 1335.32228337,
-      "status": "[الگوی LIT در 5m] قیمت 0.31% پایین‌تر از ورود شورت (1368.05) است؛ فقط با پول‌بک به این محدوده و ردّ قیمت با کندل نزولی وارد شوید",
-      "sweep_pool": "BSL+EQ",
+      "side": "LONG",
+      "entry": 1398.282,
+      "sl": 1363.32495,
+      "tp1": 1464.700395,
+      "status": "قیمت 0.33% بالاتر از ورود لانگ (1398.28) است؛ فقط با اصلاح به این محدوده و تایید کندل صعودی وارد شوید",
+      "sweep_pool": "SSL",
       "sweep_tf": "15m",
-      "lit_tag": "LIT-Short (5m)",
-      "sniper_score": 12.586,
-      "analysis_fa": "ستاپ نقطه‌زن شورت (فروش) (هم‌راستا با روند کلان) | مومنتوم 5m/15m: -2.84 | امتیاز نقطه‌زن: 12.6. ساختار: LIT در 5m روی 1370.53 + سوئیپ BSL+EQ در 15m + MSS در 15m. ناحیه کلیدی: OB+FVG (5m). محدوده موج: دیسکانت (پایین) (23%). پلن: ورود 1368.05، حد ضرر 1385.27 و تارگت اول 1335.32 (RR خالص 1.65). ابطال: تثبیت بالای 1385.27.",
-      "last_seen_ts": 1797322207
+      "lit_tag": null,
+      "sniper_score": 12.739,
+      "analysis_fa": "ستاپ نقطه‌زن لانگ (خرید) (تاییدشده در ساختار) | مومنتوم 5m/15m: +8.59 | امتیاز نقطه‌زن: 12.7. ساختار: سوئیپ SSL در 15m + MSS در 15m. ناحیه کلیدی: OB+FVG (5m). محدوده موج: دیسکانت (پایین) (31%). پلن: ورود 1398.28، حد ضرر 1363.32 و تارگت اول 1464.70 (RR خالص 1.77). ابطال: تثبیت زیر 1363.32.",
+      "last_seen_ts": 1797340703
     },
     "SOL_USDT": {
       "symbol": "SOL_USDT",
-      "price": 55.11,
+      "price": 56.39,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
-        "1h": "DOWN",
-        "15m": "DOWN"
+        "1h": "UP",
+        "15m": "UP"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
+      "has_setup": true,
+      "side": "LONG",
+      "entry": 56.2085,
+      "sl": 54.8032875,
+      "tp1": 58.87840375,
+      "status": "قیمت 0.32% بالاتر از ورود لانگ (56.2085) است؛ فقط با اصلاح به این محدوده و تایید کندل صعودی وارد شوید",
+      "sweep_pool": "SSL+EQ",
+      "sweep_tf": "15m",
       "lit_tag": null,
-      "sniper_score": 0.0,
-      "analysis_fa": null,
-      "last_seen_ts": 1797322218
+      "sniper_score": 12.743,
+      "analysis_fa": "ستاپ نقطه‌زن لانگ (خرید) (تاییدشده در ساختار) | مومنتوم 5m/15m: +7.81 | امتیاز نقطه‌زن: 12.7. ساختار: سوئیپ SSL+EQ در 15m + MSS در 15m. ناحیه کلیدی: OB+FVG (5m). محدوده موج: دیسکانت (پایین) (20%). پلن: ورود 56.2085، حد ضرر 54.8033 و تارگت اول 58.8784 (RR خالص 1.77). ابطال: تثبیت زیر 54.8033.",
+      "last_seen_ts": 1797340713
     },
     "LTC_USDT": {
       "symbol": "LTC_USDT",
-      "price": 38.67,
+      "price": 39.43,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
-        "1h": "DOWN",
-        "15m": "DOWN"
-      },
-      "has_setup": true,
-      "side": "SHORT",
-      "entry": 38.745,
-      "sl": 39.58394674,
-      "tp1": 37.1510012,
-      "status": "قیمت 0.19% پایین‌تر از ورود شورت (38.7450) است؛ فقط با پول‌بک به این محدوده و ردّ قیمت با کندل نزولی وارد شوید",
-      "sweep_pool": "BSL+EQ",
-      "sweep_tf": "5m",
-      "lit_tag": null,
-      "sniper_score": 14.845,
-      "analysis_fa": "ستاپ نقطه‌زن شورت (فروش) (هم‌راستا با روند کلان) | مومنتوم 5m/15m: -8.07 | امتیاز نقطه‌زن: 14.8. ساختار: سوئیپ BSL+EQ در 5m + MSS در 5m. ناحیه کلیدی: OB+FVG (5m). محدوده موج: پریمیوم (بالا) (52%). پلن: ورود 38.7450، حد ضرر 39.5839 و تارگت اول 37.1510 (RR خالص 1.75). ابطال: تثبیت بالای 39.5839.",
-      "last_seen_ts": 1797322236
-    },
-    "HYPE_USDT": {
-      "symbol": "HYPE_USDT",
-      "price": 59.53,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "DOWN",
-        "1h": "DOWN",
-        "15m": "DOWN"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "lit_tag": null,
-      "sniper_score": 0.0,
-      "analysis_fa": null,
-      "last_seen_ts": 1797322248
-    },
-    "XAUT_USDT": {
-      "symbol": "XAUT_USDT",
-      "price": 3687.9,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "RANGE",
-        "1h": "UP",
-        "15m": "RANGE"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "lit_tag": null,
-      "sniper_score": 0.0,
-      "analysis_fa": null,
-      "last_seen_ts": 1797322275
-    },
-    "PAXG_USDT": {
-      "symbol": "PAXG_USDT",
-      "price": 3685.31,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "RANGE",
         "1h": "UP",
         "15m": "UP"
       },
@@ -153,16 +87,16 @@
       "lit_tag": null,
       "sniper_score": 0.0,
       "analysis_fa": null,
-      "last_seen_ts": 1797322293
+      "last_seen_ts": 1797340724
     },
-    "ZEC_USDT": {
-      "symbol": "ZEC_USDT",
-      "price": 629.16,
+    "HYPE_USDT": {
+      "symbol": "HYPE_USDT",
+      "price": 62.42,
       "source": "اسکنر پایه (LBank)",
       "trends": {
-        "4h": "DOWN",
-        "1h": "DOWN",
-        "15m": "RANGE"
+        "4h": "UP",
+        "1h": "UP",
+        "15m": "UP"
       },
       "has_setup": false,
       "side": null,
@@ -175,29 +109,95 @@
       "lit_tag": null,
       "sniper_score": 0.0,
       "analysis_fa": null,
-      "last_seen_ts": 1797322305
+      "last_seen_ts": 1797340739
     },
-    "AGT_USDT": {
-      "symbol": "AGT_USDT",
-      "price": 0.032917,
+    "XAUT_USDT": {
+      "symbol": "XAUT_USDT",
+      "price": 3697.8,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "UP",
+        "1h": "RANGE",
+        "15m": "UP"
+      },
+      "has_setup": true,
+      "side": "LONG",
+      "entry": 3695.04,
+      "sl": 3663.63216,
+      "tp1": 3754.714896,
+      "status": "[الگوی LIT در 15m] قیمت روی محدوده ورود لانگ است؛ کندل تایید صعودی بسته شده و آماده بررسی است",
+      "sweep_pool": "SSL",
+      "sweep_tf": "5m",
+      "lit_tag": "LIT-Long (15m)",
+      "sniper_score": 10.94,
+      "analysis_fa": "ستاپ نقطه‌زن لانگ (خرید) (تاییدشده در ساختار) | مومنتوم 5m/15m: +4.34 | امتیاز نقطه‌زن: 10.9. ساختار: LIT در 15m روی 3682.20 + سوئیپ SSL در 5m. ناحیه کلیدی: OB+FVG (15m). محدوده موج: پریمیوم (بالا) (54%). پلن: ورود 3695.04، حد ضرر 3663.63 و تارگت اول 3754.71 (RR خالص 1.54). ابطال: تثبیت زیر 3663.63.",
+      "last_seen_ts": 1797340745
+    },
+    "PAXG_USDT": {
+      "symbol": "PAXG_USDT",
+      "price": 3696.16,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "UP",
         "1h": "DOWN",
-        "15m": "DOWN"
+        "15m": "UP"
       },
       "has_setup": true,
-      "side": "SHORT",
-      "entry": 0.032917,
-      "sl": 0.03373992,
-      "tp1": 0.03135344,
-      "status": "[الگوی LIT در 15m] قیمت روی محدوده ورود شورت است؛ کندل تایید نزولی بسته شده و آماده بررسی است",
-      "sweep_pool": "BSL+EQ",
-      "sweep_tf": "15m",
-      "lit_tag": "LIT-Short (15m)",
-      "sniper_score": 14.5,
-      "analysis_fa": "ستاپ نقطه‌زن شورت (فروش) (تاییدشده در ساختار) | مومنتوم 5m/15m: -17.28 | امتیاز نقطه‌زن: 14.5. ساختار: LIT در 15m روی 0.03604 + سوئیپ BSL+EQ در 15m + MSS در 15m. ناحیه کلیدی: OB (5m). محدوده موج: پریمیوم (بالا) (65%). پلن: ورود 0.03292، حد ضرر 0.03374 و تارگت اول 0.03135 (RR خالص 1.77). ابطال: تثبیت بالای 0.03374.",
-      "last_seen_ts": 1797322323
+      "side": "LONG",
+      "entry": 3693.064,
+      "sl": 3661.672956,
+      "tp1": 3752.7069836,
+      "status": "[الگوی LIT در 15m] قیمت روی محدوده ورود لانگ است؛ کندل تایید صعودی بسته شده و آماده بررسی است",
+      "sweep_pool": "SSL+EQ",
+      "sweep_tf": "5m",
+      "lit_tag": "LIT-Long (15m)",
+      "sniper_score": 10.933,
+      "analysis_fa": "ستاپ نقطه‌زن لانگ (خرید) (تاییدشده در ساختار) | مومنتوم 5m/15m: +5.19 | امتیاز نقطه‌زن: 10.9. ساختار: LIT در 15m روی 3678.32 + سوئیپ SSL+EQ در 5m. ناحیه کلیدی: OB+FVG (15m). محدوده موج: پریمیوم (بالا) (67%). پلن: ورود 3693.06، حد ضرر 3661.67 و تارگت اول 3752.71 (RR خالص 1.54). ابطال: تثبیت زیر 3661.67.",
+      "last_seen_ts": 1797340750
+    },
+    "ZEC_USDT": {
+      "symbol": "ZEC_USDT",
+      "price": 635.15,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "DOWN",
+        "1h": "UP",
+        "15m": "UP"
+      },
+      "has_setup": true,
+      "side": "LONG",
+      "entry": 635.15,
+      "sl": 626.93901523,
+      "tp1": 650.75087107,
+      "status": "قیمت روی محدوده ورود لانگ است؛ کندل تایید صعودی بسته شده و آماده بررسی است",
+      "sweep_pool": "SSL+EQ",
+      "sweep_tf": "5m",
+      "lit_tag": null,
+      "sniper_score": 10.129,
+      "analysis_fa": "ستاپ نقطه‌زن لانگ (خرید) (تاییدشده در ساختار) | مومنتوم 5m/15m: +2.63 | امتیاز نقطه‌زن: 10.1. ساختار: سوئیپ SSL+EQ در 5m. ناحیه کلیدی: OB (15m). محدوده موج: دیسکانت (پایین) (7%). پلن: ورود 635.1500، حد ضرر 626.9390 و تارگت اول 650.7509 (RR خالص 1.65). ابطال: تثبیت زیر 626.9390.",
+      "last_seen_ts": 1797340755
+    },
+    "AGT_USDT": {
+      "symbol": "AGT_USDT",
+      "price": 0.030311,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "UP",
+        "1h": "DOWN",
+        "15m": "UP"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "lit_tag": null,
+      "sniper_score": 0.0,
+      "analysis_fa": null,
+      "last_seen_ts": 1797340780
     }
   }
 }
