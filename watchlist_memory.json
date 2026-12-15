@@ -1,9 +1,9 @@
 {
-  "updated_at": 1797356016,
+  "updated_at": 1797358151,
   "symbols": {
     "BTC_USDT": {
       "symbol": "BTC_USDT",
-      "price": 44874.12,
+      "price": 45628.27,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
@@ -23,17 +23,17 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "ساختار 4H:نزولی / 1H:نزولی / 15m:رنج (مومنتوم -0.55). نشانه شورت دیده شده ولی همگرایی نقطه‌زن/RR برای ورود کم‌ریسک هنوز کامل نیست. موقعیت فعلی: دیسکانت (پایین) (19%).",
-      "last_seen_ts": 1797355981
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:رنج | مومنتوم +5.13 | ناحیه موج: دیسکانت (پایین) (22%). شواهد دیده‌شده: LONG: LIT(15m)+Sweep SSL(15m) ; SHORT: Sweep BSL(15m)+MSS(15m). به دلیل نبود همگرایی کامل ساختاری/نقطه ورود واقعی یا RR کافی، ورود صادر نشده است.",
+      "last_seen_ts": 1797358107
     },
     "ETH_USDT": {
       "symbol": "ETH_USDT",
-      "price": 1388.1,
+      "price": 1418.98,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
-        "1h": "RANGE",
-        "15m": "RANGE"
+        "1h": "DOWN",
+        "15m": "UP"
       },
       "has_setup": false,
       "side": null,
@@ -48,16 +48,16 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "ساختار 4H:نزولی / 1H:رنج / 15m:رنج (مومنتوم +3.65). ساختار بین تایم‌فریم‌ها هم‌جهت یا پرمومنتوم نیست؛ ورود عجولانه در این شرایط ریسک خطا را بالا می‌برد. موقعیت فعلی: دیسکانت (پایین) (28%).",
-      "last_seen_ts": 1797355985
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:صعودی | مومنتوم +7.90 | ناحیه موج: دیسکانت (پایین) (34%). شواهد دیده‌شده: LONG: LIT(15m)+Sweep SSL+EQ(5m)+MSS(5m) ; SHORT: LIT(15m)+Sweep BSL+EQ(15m). به دلیل نبود همگرایی کامل ساختاری/نقطه ورود واقعی یا RR کافی، ورود صادر نشده است.",
+      "last_seen_ts": 1797358113
     },
     "SOL_USDT": {
       "symbol": "SOL_USDT",
-      "price": 55.53,
+      "price": 56.41,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
-        "1h": "RANGE",
+        "1h": "DOWN",
         "15m": "DOWN"
       },
       "has_setup": false,
@@ -73,16 +73,16 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "ساختار 4H:نزولی / 1H:رنج / 15m:نزولی (مومنتوم +1.75). ساختار بین تایم‌فریم‌ها هم‌جهت یا پرمومنتوم نیست؛ ورود عجولانه در این شرایط ریسک خطا را بالا می‌برد. موقعیت فعلی: دیسکانت (پایین) (16%).",
-      "last_seen_ts": 1797355989
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:نزولی | مومنتوم +1.38 | ناحیه موج: دیسکانت (پایین) (20%). شواهد دیده‌شده: LONG: LIT(15m)+Sweep SSL+EQ(15m)+MSS(5m) ; SHORT: Sweep BSL+EQ(15m). به دلیل نبود همگرایی کامل ساختاری/نقطه ورود واقعی یا RR کافی، ورود صادر نشده است.",
+      "last_seen_ts": 1797358118
     },
     "LTC_USDT": {
       "symbol": "LTC_USDT",
-      "price": 39.56,
+      "price": 40.13,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
-        "1h": "UP",
+        "1h": "DOWN",
         "15m": "UP"
       },
       "has_setup": false,
@@ -98,12 +98,37 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "ساختار 4H:نزولی / 1H:صعودی / 15m:صعودی (مومنتوم +3.08). ساختار بین تایم‌فریم‌ها هم‌جهت یا پرمومنتوم نیست؛ ورود عجولانه در این شرایط ریسک خطا را بالا می‌برد. موقعیت فعلی: پریمیوم (بالا) (58%).",
-      "last_seen_ts": 1797355993
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:صعودی | مومنتوم +2.12 | ناحیه موج: پریمیوم (بالا) (62%). شواهد دیده‌شده: LONG: LIT(15m)+Sweep SSL+EQ(5m)+MSS(15m) ; SHORT: LIT(15m)+Sweep BSL+EQ(15m). به دلیل نبود همگرایی کامل ساختاری/نقطه ورود واقعی یا RR کافی، ورود صادر نشده است.",
+      "last_seen_ts": 1797358125
     },
     "HYPE_USDT": {
       "symbol": "HYPE_USDT",
-      "price": 61.68,
+      "price": 63.5,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "UP",
+        "1h": "DOWN",
+        "15m": "UP"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "tp2": null,
+      "tp3": null,
+      "rr1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "lit_tag": null,
+      "sniper_score": 0.0,
+      "analysis_fa": "روند 4H:صعودی / 1H:نزولی / 15m:صعودی | مومنتوم +13.14 | ناحیه موج: پریمیوم (بالا) (50%). شواهد دیده‌شده: LONG: LIT(15m)+Sweep SSL+EQ(5m)+MSS(15m) ; SHORT: Sweep BSL+EQ(15m). به دلیل نبود همگرایی کامل ساختاری/نقطه ورود واقعی یا RR کافی، ورود صادر نشده است.",
+      "last_seen_ts": 1797358129
+    },
+    "XAUT_USDT": {
+      "symbol": "XAUT_USDT",
+      "price": 3710.5,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "UP",
@@ -123,15 +148,40 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "ساختار 4H:صعودی / 1H:صعودی / 15m:صعودی (مومنتوم +2.38). نشانه لانگ دیده شده ولی تایید نقطه‌زن یا فاصله ورود هنوز ایده‌آل نیست. موقعیت فعلی: دیسکانت (پایین) (40%).",
-      "last_seen_ts": 1797355997
+      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:صعودی | مومنتوم +11.12 | ناحیه موج: پریمیوم (بالا) (59%). شواهد دیده‌شده: LONG: LIT(15m)+Sweep SSL+EQ(5m)+MSS(5m) ; SHORT: Sweep BSL+EQ(15m). به دلیل نبود همگرایی کامل ساختاری/نقطه ورود واقعی یا RR کافی، ورود صادر نشده است.",
+      "last_seen_ts": 1797358137
     },
-    "XAUT_USDT": {
-      "symbol": "XAUT_USDT",
-      "price": 3691.1,
+    "PAXG_USDT": {
+      "symbol": "PAXG_USDT",
+      "price": 3709.06,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "UP",
+        "1h": "UP",
+        "15m": "UP"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "tp2": null,
+      "tp3": null,
+      "rr1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "lit_tag": null,
+      "sniper_score": 0.0,
+      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:صعودی | مومنتوم +11.26 | ناحیه موج: پریمیوم (بالا) (57%). شواهد دیده‌شده: LONG: LIT(15m)+MSS(5m) ; SHORT: Sweep BSL+EQ(15m). به دلیل نبود همگرایی کامل ساختاری/نقطه ورود واقعی یا RR کافی، ورود صادر نشده است.",
+      "last_seen_ts": 1797358142
+    },
+    "ZEC_USDT": {
+      "symbol": "ZEC_USDT",
+      "price": 627.21,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "DOWN",
         "1h": "DOWN",
         "15m": "RANGE"
       },
@@ -148,62 +198,12 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "ساختار 4H:صعودی / 1H:نزولی / 15m:رنج (مومنتوم +1.68). ساختار بین تایم‌فریم‌ها هم‌جهت یا پرمومنتوم نیست؛ ورود عجولانه در این شرایط ریسک خطا را بالا می‌برد. موقعیت فعلی: پریمیوم (بالا) (52%).",
-      "last_seen_ts": 1797356002
-    },
-    "PAXG_USDT": {
-      "symbol": "PAXG_USDT",
-      "price": 3690.29,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "UP",
-        "1h": "RANGE",
-        "15m": "UP"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "tp2": null,
-      "tp3": null,
-      "rr1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "lit_tag": null,
-      "sniper_score": 0.0,
-      "analysis_fa": "ساختار 4H:صعودی / 1H:رنج / 15m:صعودی (مومنتوم +1.73). ساختار بین تایم‌فریم‌ها هم‌جهت یا پرمومنتوم نیست؛ ورود عجولانه در این شرایط ریسک خطا را بالا می‌برد. موقعیت فعلی: دیسکانت (پایین) (50%).",
-      "last_seen_ts": 1797356007
-    },
-    "ZEC_USDT": {
-      "symbol": "ZEC_USDT",
-      "price": 607.36,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "DOWN",
-        "1h": "DOWN",
-        "15m": "DOWN"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "tp2": null,
-      "tp3": null,
-      "rr1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "lit_tag": null,
-      "sniper_score": 0.0,
-      "analysis_fa": "ساختار 4H:نزولی / 1H:نزولی / 15m:نزولی (مومنتوم -10.39). نشانه شورت دیده شده ولی همگرایی نقطه‌زن/RR برای ورود کم‌ریسک هنوز کامل نیست. موقعیت فعلی: دیسکانت (پایین) (0%).",
-      "last_seen_ts": 1797356011
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:رنج | مومنتوم +1.18 | ناحیه موج: دیسکانت (پایین) (4%). شواهد دیده‌شده: LONG: LIT(15m) ; SHORT: Sweep BSL(15m)+MSS(15m). به دلیل نبود همگرایی کامل ساختاری/نقطه ورود واقعی یا RR کافی، ورود صادر نشده است.",
+      "last_seen_ts": 1797358146
     },
     "AGT_USDT": {
       "symbol": "AGT_USDT",
-      "price": 0.028275,
+      "price": 0.028555,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
@@ -223,8 +223,8 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "ساختار 4H:نزولی / 1H:نزولی / 15m:نزولی (مومنتوم +9.26). روند کلان نزولی است؛ صبر برای پول‌بک به پریمیوم/زون عرضه و تایید کندل نزولی بهتر است. موقعیت فعلی: پریمیوم (بالا) (52%).",
-      "last_seen_ts": 1797356016
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:نزولی | مومنتوم +7.45 | ناحیه موج: پریمیوم (بالا) (53%). شواهد دیده‌شده: LONG: LIT(5m)+Sweep SSL(15m) ; SHORT: LIT(15m)+MSS(15m). به دلیل نبود همگرایی کامل ساختاری/نقطه ورود واقعی یا RR کافی، ورود صادر نشده است.",
+      "last_seen_ts": 1797358151
     }
   }
 }
