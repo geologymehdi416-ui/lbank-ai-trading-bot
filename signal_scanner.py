@@ -1,21 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-signal_scanner.py  (v8 - pro filters)
--------------------------------------
+signal_scanner.py (v9 - disciplined structure, live candle guard, on-time Telegram)
+---------------------------------------------------------------------------------
 Analysis-only crypto futures signal scanner (NO order execution).
 ICT (Liquidity Sweep / MSS / OB / FVG) + Sniper Fibonacci on 5m/15m/1H/4H.
-
-Pro-trader rules built in:
-  * Higher-timeframe bias first; counter-trend setups need Sweep + MSS.
-  * Buy in discount / sell in premium (of the active 4H/1H leg).
-  * BTC is the market leader: do not fight BTC without full confluence.
-  * Real price levels for entry (no averaged entries), structural SL
-    (setups needing SL wider than MAX_STOP_PCT are rejected, never clamped).
-  * Mitigated Order Blocks are discarded.
-  * 5-pillar score (Technical / Market context / Opportunity / Flow / Risk),
-    only setups with score >= MIN_SCORE are sent, ranked by score.
-  * Scheduled every 2 hours (see workflow) or --loop locally.
 """
 from __future__ import annotations
 
@@ -57,28 +46,31 @@ TARGET_LEVERAGE = _env_float("TARGET_LEVERAGE", _env_float("DEFAULT_LEVERAGE", 5
 MAX_LEVERAGE = _env_float("MAX_LEVERAGE", 10.0)
 REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.18)
 
-# Send cadence: every SEND_EVERY_HOURS (default 2h)
+# Schedule & Telegram delivery
 SEND_EVERY_HOURS = _env_float("SEND_EVERY_HOURS", 2.0)
-MIN_SEND_INTERVAL_SEC = _env_float("MIN_SEND_INTERVAL_SEC", SEND_EVERY_HOURS * 3600.0 - 300.0)
+SEND_TOLERANCE_SEC = _env_float("SEND_TOLERANCE_SEC", 30.0)
+MIN_SEND_INTERVAL_SEC = _env_float(
+    "MIN_SEND_INTERVAL_SEC", max(0.0, SEND_EVERY_HOURS * 3600.0 - SEND_TOLERANCE_SEC)
+)
 SEND_STATE_FILE = os.getenv("SEND_STATE_FILE", ".last_send_state.json")
 
-ALLOW_DIRECT_TELEGRAM = os.getenv("TELEGRAM_SEND_FROM_SCANNER", "0").strip().lower() in (
+ALLOW_DIRECT_TELEGRAM = os.getenv("TELEGRAM_SEND_FROM_SCANNER", "1").strip().lower() in (
     "1", "true", "yes",
 )
 
-MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 1.5)
-MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 2.5)
-MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.40)
+MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 1.3)
+MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 2.2)
+MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.45)
 MIN_CANDLES = 80
 MIN_AVG_VOL_15M = _env_float("MIN_AVG_VOL_15M", 0.0)
-MIN_SCORE = _env_float("MIN_SCORE", 70.0)
-MIN_MOMENTUM_ABS = _env_float("MIN_MOMENTUM_ABS", 0.85)
+MIN_SCORE = _env_float("MIN_SCORE", 72.0)
+MIN_MOMENTUM_ABS = _env_float("MIN_MOMENTUM_ABS", 0.90)
 
 FEE_PCT = _env_float("FEE_PCT", 0.06)
-MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.50)
+MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.65)
 MAX_TP_RR = _env_float("MAX_TP_RR", 12.0)
-MSS_MAX_DELAY = 10
-MSS_MIN_BODY = 0.65
+MSS_MAX_DELAY = 8
+MSS_MIN_BODY = 0.70
 ACTIVE_SWING_BARS = int(_env_float("ACTIVE_SWING_BARS", 120))
 MAX_SETUPS_IN_REPORT = int(_env_float("MAX_SETUPS_IN_REPORT", 3))
 
@@ -137,7 +129,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-fib-sniper/8.0", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-fib-sniper/9.0", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -210,6 +202,7 @@ def fetch_klines(symbol: str, tf: str, size: int = 160) -> Candles:
             continue
         parsed[ts] = (ts, o, h, l, c, v)
     rows = [parsed[k] for k in sorted(parsed)]
+    # Drop still-forming candle
     if rows and rows[-1][0] + sec > time.time():
         rows.pop()
     if len(rows) < MIN_CANDLES:
@@ -232,7 +225,6 @@ def fetch_price(symbol: str) -> Optional[float]:
 
 
 def fetch_book_ratio(symbol: str, price: float) -> Optional[float]:
-    """Bid/ask notional ratio within +-1% of price (order-book pressure). None if unavailable."""
     try:
         data = http_json(
             LBANK_BASE + "/v2/depth.do",
@@ -375,7 +367,6 @@ def build_tf(cs: Candles, name: str) -> Dict[str, Any]:
 
 
 def market_context() -> Dict[str, Any]:
-    """BTC leads the market: read its 4H/1H structure once per run."""
     ctx: Dict[str, Any] = {"ok": False, "btc_4h": "RANGE", "btc_1h": "RANGE"}
     try:
         d4 = build_tf(fetch_klines("BTC_USDT", "4h"), "4h")
@@ -387,7 +378,6 @@ def market_context() -> Dict[str, Any]:
 
 
 def btc_alignment(ctx: Dict[str, Any], side: str, symbol: str) -> int:
-    """+1 aligned with BTC, -1 against BTC, 0 neutral/unknown."""
     if not ctx.get("ok") or symbol.upper().startswith("BTC_"):
         return 0
     want, opp = ("UP", "DOWN") if side == "LONG" else ("DOWN", "UP")
@@ -464,7 +454,7 @@ def detect_displacement_mss(
 ) -> Optional[Dict[str, Any]]:
     cs: Candles = d["cs"]
     a = d["atr"]
-    start_idx = sweep["idx"] if sweep else max(2, len(cs) - 12)
+    start_idx = sweep["idx"] if sweep else max(2, len(cs) - 10)
     end = min(len(cs), start_idx + MSS_MAX_DELAY + 1)
     if side == "LONG":
         prior = [p for p in d["highs"] if p[0] < start_idx]
@@ -474,7 +464,7 @@ def detect_displacement_mss(
         for k in range(start_idx, end):
             body = cs.c[k] - cs.o[k]
             if cs.c[k] > lvl and body >= MSS_MIN_BODY * a:
-                return {"idx": k, "level": lvl, "tf": d["name"], "disp_atr": max(0.6, body / a)}
+                return {"idx": k, "level": lvl, "tf": d["name"], "disp_atr": max(0.7, body / a)}
     else:
         prior = [p for p in d["lows"] if p[0] < start_idx]
         if not prior:
@@ -483,7 +473,7 @@ def detect_displacement_mss(
         for k in range(start_idx, end):
             body = cs.o[k] - cs.c[k]
             if cs.c[k] < lvl and body >= MSS_MIN_BODY * a:
-                return {"idx": k, "level": lvl, "tf": d["name"], "disp_atr": max(0.6, body / a)}
+                return {"idx": k, "level": lvl, "tf": d["name"], "disp_atr": max(0.7, body / a)}
     return None
 
 
@@ -493,13 +483,13 @@ def find_fvgs(cs: Candles, atr_v: float, side: str, lookback: int = 50) -> List[
     for i in range(max(2, n - lookback), n):
         if side == "LONG":
             lo, hi = cs.h[i - 2], cs.l[i]
-            if hi > lo and (hi - lo) >= 0.12 * atr_v:
+            if hi > lo and (hi - lo) >= 0.14 * atr_v:
                 later = min(cs.l[i + 1:]) if i + 1 < n else float("inf")
                 if later > lo:
                     out.append({"bottom": lo, "top": hi})
         else:
             hi, lo = cs.l[i - 2], cs.h[i]
-            if hi > lo and (hi - lo) >= 0.12 * atr_v:
+            if hi > lo and (hi - lo) >= 0.14 * atr_v:
                 later = max(cs.h[i + 1:]) if i + 1 < n else float("-inf")
                 if later < hi:
                     out.append({"bottom": lo, "top": hi})
@@ -507,17 +497,16 @@ def find_fvgs(cs: Candles, atr_v: float, side: str, lookback: int = 50) -> List[
 
 
 def find_obs(cs: Candles, atr_v: float, side: str, lookback: int = 60) -> List[Dict[str, float]]:
-    """Order blocks; blocks already traded through (mitigated) are discarded."""
     n = len(cs)
     out: List[Dict[str, float]] = []
     for i in range(max(1, n - lookback), n - 2):
         if side == "LONG" and cs.c[i] < cs.o[i]:
             move = max(cs.h[i + 1:min(n, i + 5)]) - cs.h[i]
-            if move >= 0.70 * atr_v and min(cs.c[i + 1:]) >= cs.l[i]:
+            if move >= 0.75 * atr_v and min(cs.c[i + 1:]) >= cs.l[i]:
                 out.append({"bottom": cs.l[i], "top": max(cs.o[i], cs.c[i])})
         elif side == "SHORT" and cs.c[i] > cs.o[i]:
             move = cs.l[i] - min(cs.l[i + 1:min(n, i + 5)])
-            if move >= 0.70 * atr_v and max(cs.c[i + 1:]) <= cs.h[i]:
+            if move >= 0.75 * atr_v and max(cs.c[i + 1:]) <= cs.h[i]:
                 out.append({"bottom": min(cs.o[i], cs.c[i]), "top": cs.h[i]})
     return out
 
@@ -753,8 +742,12 @@ def _session_bonus() -> float:
 
 
 def _recent_momentum(D: Dict[str, Dict[str, Any]]) -> float:
+    """
+    Weighted momentum giving stronger weight to the latest closed candles (last 2 bars)
+    and 15m/5m shift so a fresh reversal from a trough/peak isn't drowned out by old candles.
+    """
     score = 0.0
-    for tf_name, weight in (("5m", 1.3), ("15m", 1.7)):
+    for tf_name, weight in (("5m", 1.4), ("15m", 1.8)):
         d = D.get(tf_name)
         if not d:
             continue
@@ -764,36 +757,47 @@ def _recent_momentum(D: Dict[str, Dict[str, Any]]) -> float:
         if n < 6:
             continue
         for i in range(n - 5, n):
+            recency_mult = 1.6 if i >= n - 2 else 0.75
             body = cs.c[i] - cs.o[i]
             rng = max(cs.h[i] - cs.l[i], 1e-12)
             strength = max(-1.5, min(1.5, body / a))
             close_pos = (cs.c[i] - cs.l[i]) / rng
             bias_c = (close_pos - 0.5) * 2.0
-            score += weight * (0.65 * strength + 0.35 * bias_c)
+            score += weight * recency_mult * (0.65 * strength + 0.35 * bias_c)
 
-        shift_pct = ((cs.c[-1] - cs.c[-6]) / max(cs.c[-6], 1e-12)) * 100.0
-        score += weight * max(-2.0, min(2.0, shift_pct * 1.5))
+        shift_pct = ((cs.c[-1] - cs.c[-4]) / max(cs.c[-4], 1e-12)) * 100.0
+        score += weight * max(-2.2, min(2.2, shift_pct * 1.8))
 
     return score
 
 
 def _last_closed_candle_aligned(D: Dict[str, Dict[str, Any]], side: str) -> bool:
-    for tf_name in ("5m", "15m"):
-        d = D.get(tf_name)
-        if not d:
-            continue
-        cs: Candles = d["cs"]
-        if len(cs) < 1:
-            continue
-        if side == "LONG" and cs.c[-1] > cs.o[-1]:
-            return True
-        if side == "SHORT" and cs.c[-1] < cs.o[-1]:
-            return True
-    return False
+    """
+    Require the latest closed 15m and 5m candles not to strongly contradict the side.
+    Specifically:
+      - For SHORT: last 15m candle must not be a strong bullish rebound, and at least one of 15m/5m closed bearish.
+      - For LONG: last 15m candle must not be a strong bearish drop, and at least one of 15m/5m closed bullish.
+    """
+    d15 = D.get("15m")
+    d5 = D.get("5m")
+    if not d15 or not d5 or len(d15["cs"]) < 1 or len(d5["cs"]) < 1:
+        return False
+
+    c15, o15, a15 = d15["cs"].c[-1], d15["cs"].o[-1], max(d15["atr"], 1e-12)
+    c5, o5 = d5["cs"].c[-1], d5["cs"].o[-1]
+
+    if side == "SHORT":
+        # Reject if 15m closed with a strong green impulse candle
+        if (c15 - o15) >= 0.45 * a15:
+            return False
+        return (c15 < o15) or (c5 < o5)
+
+    if (o15 - c15) >= 0.45 * a15:
+        return False
+    return (c15 > o15) or (c5 > o5)
 
 
 def _flow_metrics(D: Dict[str, Dict[str, Any]], side: str) -> Tuple[float, int]:
-    """Volume surge ratio (recent vs base) and count of volume-backed candles in our direction."""
     ratios: List[float] = []
     aligned_hits = 0
     for tf_name in ("15m", "5m"):
@@ -846,7 +850,6 @@ def evaluate_five_pillars(
 ) -> Dict[str, Any]:
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
 
-    # 1) Technical
     tech = 4.0
     tech += 4.0 if _is_aligned(d4["trend"], side) else (-2.0 if _is_opposed(d4["trend"], side) else 0.0)
     tech += 3.5 if _is_aligned(d1["trend"], side) else (-2.0 if _is_opposed(d1["trend"], side) else 0.0)
@@ -857,7 +860,6 @@ def evaluate_five_pillars(
     tech += 1.5 if pd_aligned else 0.0
     tech = _clamp(tech)
 
-    # 2) Market context / fundamentals (BTC leadership, events, session)
     fund = 10.0
     notes: List[str] = []
     ba = btc_alignment(ctx, side, symbol)
@@ -883,7 +885,6 @@ def evaluate_five_pillars(
     fund += _session_bonus()
     fund = _clamp(fund)
 
-    # 3) Opportunity
     opp = 6.0
     if abs(dist_pct) <= 0.3:
         opp += 6.0
@@ -902,7 +903,6 @@ def evaluate_five_pillars(
         opp += 3.0
     opp = _clamp(opp)
 
-    # 4) Flow (volume surge + order-book pressure)
     vol_ratio, hits = _flow_metrics(D, side)
     flow = 6.0
     if vol_ratio >= 1.8:
@@ -928,11 +928,10 @@ def evaluate_five_pillars(
     flow = _clamp(flow)
     flow_txt = "حجم %.1fx%s" % (vol_ratio, book_txt)
 
-    # 5) Risk
     risk = 4.0
     if rr1 >= 2.0:
         risk += 7.0
-    elif rr1 >= 1.6:
+    elif rr1 >= 1.65:
         risk += 5.0
     elif rr1 >= MIN_RR1_NET:
         risk += 3.0
@@ -987,9 +986,9 @@ def _build_targets(
             for _, p in D[tf_name]["highs"]:
                 if p > entry:
                     cands.append((lbl, p))
-        cands.append(("هدف گام ۱", entry * (1.0 + max(0.75, 1.45 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۲", entry * (1.0 + max(1.25, 2.30 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۳", entry * (1.0 + max(1.90, 3.50 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۱", entry * (1.0 + max(0.85, 1.65 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۲", entry * (1.0 + max(1.35, 2.50 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۳", entry * (1.0 + max(2.05, 3.70 * risk_pct) / 100.0)))
     else:
         if leg["dir"] == "DOWN":
             cands.append(("کف موج (1.0)", B))
@@ -999,9 +998,9 @@ def _build_targets(
             for _, p in D[tf_name]["lows"]:
                 if p < entry:
                     cands.append((lbl, p))
-        cands.append(("هدف گام ۱", entry * (1.0 - max(0.75, 1.45 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۲", entry * (1.0 - max(1.25, 2.30 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۳", entry * (1.0 - max(1.90, 3.50 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۱", entry * (1.0 - max(0.85, 1.65 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۲", entry * (1.0 - max(1.35, 2.50 * risk_pct) / 100.0)))
+        cands.append(("هدف گام ۳", entry * (1.0 - max(2.05, 3.70 * risk_pct) / 100.0)))
 
     cands.sort(key=lambda x: abs(x[1] - entry))
     min_step_pct = max(0.30, 0.45 * risk_pct)
@@ -1049,13 +1048,22 @@ def _candidate_side(
     mom = _recent_momentum(D)
     if abs(mom) < MIN_MOMENTUM_ABS:
         return None
+    pos = pd_["pos"] if pd_ else 50.0
+
+    # Avoid shorting right at an extreme trough (< 22%) without upper bearish confirmation
     if mom <= -MIN_MOMENTUM_ABS:
         if d4["trend"] == "UP" and d1["trend"] == "UP":
+            return None
+        if pos < 22.0 and not (d4["trend"] == "DOWN" and d1["trend"] == "DOWN" and d15["trend"] == "DOWN"):
             return None
         if d15["trend"] == "DOWN" or d1["trend"] == "DOWN" or d4["trend"] == "DOWN":
             return "SHORT"
         return None
+
+    # Avoid longing right at an extreme peak (> 78%) without upper bullish confirmation
     if d4["trend"] == "DOWN" and d1["trend"] == "DOWN":
+        return None
+    if pos > 78.0 and not (d4["trend"] == "UP" and d1["trend"] == "UP" and d15["trend"] == "UP"):
         return None
     if d15["trend"] == "UP" or d1["trend"] == "UP" or d4["trend"] == "UP":
         return "LONG"
@@ -1107,7 +1115,7 @@ def _build_analysis_lines(
             fmt_price(entry), diff_pct)
 
     btc_txt = {1: "هم‌جهت با BTC", -1: "خلاف BTC (فقط به‌خاطر Sweep+MSS مجاز شد)", 0: "BTC خنثی/نامشخص"}[btc_align]
-    lines = [
+    return [
         "ساختار: %s" % htf,
         "جهت: %s | %s | %s" % ("لانگ" if long else "شورت", mode, btc_txt),
         "محرک: %s" % trig,
@@ -1116,7 +1124,6 @@ def _build_analysis_lines(
         "مدیریت: در TP1 (%s: %s) ۵۰٪ ببندید و SL را روی ورود بگذارید؛ ۳۰٪ در TP2؛ بقیه تا TP3." % (
             tp1_lbl, fmt_price(tp1)),
     ]
-    return lines
 
 
 def build_balanced_plan(
@@ -1151,9 +1158,9 @@ def build_balanced_plan(
     pd_ = premium_discount(D, price)
     side = _candidate_side(D, pd_, price)
     if not side:
-        return no("مومنتوم 5m/15m با روند ۴H/1H هم‌جهت نیست")
+        return no("مومنتوم یا موقعیت موج برای ورود آماده نیست")
     if not _last_closed_candle_aligned(D, side):
-        return no("آخرین کندل بسته‌شده هم‌جهت با سیگنال نیست")
+        return no("آخرین کندل بسته‌شده با جهت سیگنال هم‌راستا نیست")
     long = side == "LONG"
 
     pen = prof["sweep_pen_atr"]
@@ -1162,7 +1169,6 @@ def build_balanced_plan(
     mss_obj = detect_displacement_mss(d15, side, sweep_obj) or detect_displacement_mss(d5, side, sweep_obj)
     confluence = bool(sweep_obj and mss_obj)
 
-    # --- Pro filters -------------------------------------------------------
     counter = _is_opposed(d4["trend"], side) or _is_opposed(d1["trend"], side)
     if counter and not confluence:
         return no("خلاف روند 4H/1H و بدون Sweep+MSS کامل")
@@ -1171,8 +1177,8 @@ def build_balanced_plan(
         return no("خلاف جهت BTC و بدون Sweep+MSS کامل")
     pos = pd_["pos"] if pd_ else 50.0
     pd_aligned = pos <= 50.0 if long else pos >= 50.0
-    if ((long and pos > 60.0) or ((not long) and pos < 40.0)) and not confluence:
-        return no("قیمت در ناحیه نامناسب است (لانگ در پریمیوم یا شورت در دیسکانت)")
+    if ((long and pos > 65.0) or ((not long) and pos < 35.0)) and not confluence:
+        return no("قیمت در ناحیه افراطی موج است و Sweep+MSS کامل ندارد")
 
     zone = pick_ict_zone([d15, d5], side, price)
     fib_pick = _fib_sniper_entry(D, side, price, zone)
@@ -1188,7 +1194,6 @@ def build_balanced_plan(
     if not trigger_ok:
         return no("محرک کافی نیست (Sweep/MSS یا همگرایی زون+فیبو دیده نشد)")
 
-    # --- Entry: a real level, never an average ----------------------------
     entry = price
     entry_src = "قیمت بازار"
     if fib_pick and fib_conf and fib_lvl is not None:
@@ -1215,8 +1220,7 @@ def build_balanced_plan(
     else:
         model_tag = "ساختار"
 
-    # --- Structural SL -----------------------------------------------------
-    min_dist = max(entry * max(MIN_STOP_PCT, 0.85) / 100.0, 0.85 * atr15, buf_atr * atr15)
+    min_dist = max(entry * max(MIN_STOP_PCT, 0.85) / 100.0, 0.90 * atr15, buf_atr * atr15)
     sl = entry - min_dist if long else entry + min_dist
     anchors: List[float] = []
     if zone:
@@ -1248,14 +1252,13 @@ def build_balanced_plan(
     risk_pct = max(MIN_STOP_PCT, raw_risk)
     sl = entry * (1.0 - risk_pct / 100.0) if long else entry * (1.0 + risk_pct / 100.0)
 
-    # --- Targets -----------------------------------------------------------
     cost = 2.0 * FEE_PCT
     targets = _build_targets(D, side, entry, sl, leg)
     if not targets:
         sgn = 1.0 if long else -1.0
-        t1 = entry * (1.0 + sgn * max(0.85, 1.55 * risk_pct) / 100.0)
-        t2 = entry * (1.0 + sgn * max(1.40, 2.45 * risk_pct) / 100.0)
-        t3 = entry * (1.0 + sgn * max(2.10, 3.65 * risk_pct) / 100.0)
+        t1 = entry * (1.0 + sgn * max(0.90, 1.70 * risk_pct) / 100.0)
+        t2 = entry * (1.0 + sgn * max(1.45, 2.55 * risk_pct) / 100.0)
+        t3 = entry * (1.0 + sgn * max(2.15, 3.75 * risk_pct) / 100.0)
         targets = [
             ("هدف گام %s" % n_, t, (abs(t - entry) / entry * 100.0 - cost) / (risk_pct + cost))
             for n_, t in (("۱", t1), ("۲", t2), ("۳", t3))
@@ -1272,7 +1275,6 @@ def build_balanced_plan(
         symbol, D, side, prof, ctx, sweep_obj, mss_obj, fib_lbl, fib_conf,
         pd_aligned, dist_pct, risk_pct, rr1, rr2, book,
     )
-    # a setup that fights HTF carries extra risk: cap its score
     score = pillars["total_score"] - (4 if counter else 0)
     grade = "A+" if score >= 85 else "A" if score >= 75 else "B" if score >= 65 else "C"
 
@@ -1339,7 +1341,7 @@ def _write_last_send_ts(ts: float) -> None:
 
 
 def _can_send_now(force: bool = False) -> Tuple[bool, float]:
-    if force or os.getenv("FORCE_SEND", "").strip() in ("1", "true", "yes"):
+    if force or os.getenv("FORCE_SEND", "").strip().lower() in ("1", "true", "yes"):
         return True, 0.0
     if MIN_SEND_INTERVAL_SEC <= 0:
         return True, 0.0
@@ -1364,7 +1366,7 @@ def full_entry_block_fa(r: Dict[str, Any]) -> Optional[List[str]]:
     lev = max(1.0, min(MAX_LEVERAGE, TARGET_LEVERAGE))
     target_risk_usdt = CAPITAL_USDT * (max(0.05, RISK_PCT) / 100.0)
     if p.get("counter"):
-        target_risk_usdt *= 0.5          # counter-trend: half risk
+        target_risk_usdt *= 0.5
     effective_stop_pct = max(0.1, risk_pct + cost)
     suggested_notional = target_risk_usdt / (effective_stop_pct / 100.0)
     notional = min(suggested_notional, CAPITAL_USDT * lev)
@@ -1413,41 +1415,10 @@ def full_entry_block_fa(r: Dict[str, Any]) -> Optional[List[str]]:
     return lines
 
 
-def coin_view_fa(r: Dict[str, Any]) -> str:
-    D = r["D"]
-    price = r["price"]
-    liq = r["liq"]
-    prof = r.get("prof", {})
-    bias, strength, _ = _overview_bias(D, price)
-    side = "LONG" if bias == "لانگ" else "SHORT" if bias == "شورت" else None
-    sw_obj = (
-        detect_sweep(D["15m"], side, 24, prof.get("sweep_pen_atr", 0.05))
-        or detect_sweep(D["5m"], side, 24, prof.get("sweep_pen_atr", 0.05))
-    ) if side else None
-    sweep_txt = sw_obj["pool_type"] if sw_obj else "خیر"
-    trend = "%s%s%s" % (
-        TREND_ARROW[D["4h"]["trend"]], TREND_ARROW[D["1h"]["trend"]], TREND_ARROW[D["15m"]["trend"]],
-    )
-    bsl_txt = fmt_price(liq["bsl"]) + ("(EQH)" if liq["eqh"] else "") if liq.get("bsl") else "-"
-    ssl_txt = fmt_price(liq["ssl"]) + ("(EQL)" if liq["eql"] else "") if liq.get("ssl") else "-"
-    plan = r.get("plan")
-    if plan and plan["score"] >= MIN_SCORE:
-        tail = "🎯 %s ورود %s | SL %s | TP1 %s [%d]" % (
-            plan["side"], fmt_price(plan["entry"]), fmt_price(plan["sl"]), fmt_price(plan["tp1"]), plan["score"])
-    elif plan:
-        tail = "👀 %s زیر آستانه (امتیاز %d)" % (plan["side"], plan["score"])
-    else:
-        tail = "BSL:%s / SSL:%s" % (bsl_txt, ssl_txt)
-    return "<b>%s</b> (%s): روند کلی %s (%s) %s | Sweep: %s | %s" % (
-        html.escape(r["symbol"]), fmt_price(price), bias, strength, trend, html.escape(sweep_txt), html.escape(tail),
-    )
-
-
 _PILLAR_FA = {"tech": "تکنیکال", "fund": "بازار", "opp": "فرصت", "flow": "جریان", "risk": "ریسک"}
 
 
 def coin_analysis_fa(r: Dict[str, Any]) -> List[str]:
-    """Per-coin analysis: structure, verdict (setup or the reason there is none), levels and scenario."""
     D = r["D"]
     price = r["price"]
     liq = r["liq"]
@@ -1601,21 +1572,33 @@ def send_telegram(text: str) -> bool:
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat:
+        log.warning("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is missing")
         print(text)
         return False
     ok = True
     url = "https://api.telegram.org/bot%s/sendMessage" % token
-    for chunk in split_message(text):
+    for idx, chunk in enumerate(split_message(text), start=1):
         try:
             resp = http_json(
                 url,
                 body={"chat_id": chat, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": True},
             )
             if not isinstance(resp, dict) or not resp.get("ok"):
+                log.error("telegram chunk %d failed: %s", idx, resp)
                 ok = False
-        except ScanError:
+            else:
+                log.info("telegram chunk %d sent successfully", idx)
+        except ScanError as e:
+            log.error("telegram chunk %d error: %s", idx, e)
             ok = False
     return ok
+
+
+def _seconds_until_next_slot(every_hours: float) -> float:
+    period = max(60.0, every_hours * 3600.0)
+    now = time.time()
+    rem = period - (now % period)
+    return rem if rem > 5.0 else period
 
 
 def run_once(args: argparse.Namespace) -> int:
@@ -1681,8 +1664,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="ICT + Sniper Fibonacci scanner")
     ap.add_argument("--symbols", default=os.getenv("SYMBOLS", DEFAULT_SYMBOLS))
     ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--force-send", action="store_true", help="Ignore send interval once")
-    ap.add_argument("--loop", action="store_true", help="Run forever, one scan every SEND_EVERY_HOURS")
+    ap.add_argument("--force-send", action="store_true", help="Send immediately and update schedule state")
+    ap.add_argument("--loop", action="store_true", help="Align with exact SEND_EVERY_HOURS clock slots")
     ap.add_argument("-v", "--verbose", action="store_true")
     args = ap.parse_args(argv)
 
@@ -1692,14 +1675,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     if not args.loop:
         return run_once(args)
-    period = max(300.0, SEND_EVERY_HOURS * 3600.0)
+
+    first = True
     while True:
-        t0 = time.time()
+        if not first:
+            sleep_sec = _seconds_until_next_slot(SEND_EVERY_HOURS)
+            log.info("sleeping %.0fs until next scheduled %gh slot", sleep_sec, SEND_EVERY_HOURS)
+            time.sleep(sleep_sec)
+        first = False
         try:
             run_once(args)
         except Exception:
             log.exception("scan run failed")
-        time.sleep(max(30.0, period - (time.time() - t0)))
 
 
 if __name__ == "__main__":
