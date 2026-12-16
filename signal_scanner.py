@@ -1,12 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-signal_scanner.py (v10 - chart-first pro trader engine)
----------------------------------------------------------
+signal_scanner.py (v11 - LIT + MSS + Fib OTE disciplined trader)
+----------------------------------------------------------------
 Analysis-only crypto futures signal scanner (NO order execution).
-Combines multi-timeframe structure (5m/15m/1H/4H), ICT (Sweep/MSS/OB/FVG),
-LIT (Liquidity Inducement), S/R levels, Market Phase (Accumulation/Distribution),
-and active swing Fibonacci levels.
+Combines multi-timeframe structure (5m/15m/1H/4H), LIT (Inducement + Sweep),
+MSS displacement, S/R levels, Market Phase, and Fibonacci OTE (0.618-0.705).
 """
 from __future__ import annotations
 
@@ -73,13 +72,13 @@ MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.45)
 MIN_CANDLES = 80
 MIN_AVG_VOL_15M = _env_float("MIN_AVG_VOL_15M", 0.0)
 MIN_SCORE = _env_float("MIN_SCORE", 70.0)
-MIN_MOMENTUM_ABS = _env_float("MIN_MOMENTUM_ABS", 0.80)
+MIN_MOMENTUM_ABS = _env_float("MIN_MOMENTUM_ABS", 0.85)
 
 FEE_PCT = _env_float("FEE_PCT", 0.06)
-MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.60)
+MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.65)
 MAX_TP_RR = _env_float("MAX_TP_RR", 12.0)
 MSS_MAX_DELAY = 8
-MSS_MIN_BODY = 0.65
+MSS_MIN_BODY = 0.70
 ACTIVE_SWING_BARS = int(_env_float("ACTIVE_SWING_BARS", 120))
 MAX_SETUPS_IN_REPORT = int(_env_float("MAX_SETUPS_IN_REPORT", 3))
 
@@ -138,7 +137,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-chart-first/10.0", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-lit-ote/11.0", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -666,6 +665,7 @@ def _fib_sniper_entry(
         if lg:
             legs.append(lg)
 
+    # Prioritize OTE golden pocket (0.618 - 0.705)
     ratios = [
         ("Fib 0.618 (OTE)", 0.618),
         ("Fib 0.705 (OTE)", 0.705),
@@ -829,7 +829,6 @@ def _is_opposed(trend: str, side: str) -> bool:
 
 
 def _build_chart_intel(D: Dict[str, Dict[str, Any]], price: float) -> Dict[str, Any]:
-    """Extract S/R, Accumulation/Distribution phase, LIT, and active Fib per timeframe."""
     d15 = D["15m"]
     d1 = D["1h"]
     sr15 = detect_key_sr_levels(d15["highs"], d15["lows"], d15["cs"].c, d15["atr"], price)
@@ -1059,13 +1058,25 @@ def _build_targets(
 
 
 def _overview_bias(D: Dict[str, Dict[str, Any]], price: float) -> Tuple[str, str, int]:
+    """
+    Combine HTF trend with live 15m/5m impulse so a sharp green/red surge off a swing
+    extreme is not falsely labeled as an opposing 'strong' bias.
+    """
     score = 0
     for tf, w in (("4h", 2), ("1h", 2), ("15m", 1)):
         t = D[tf]["trend"]
         score += w if t == "UP" else -w if t == "DOWN" else 0
+
+    mom = _recent_momentum(D)
+    if mom >= 1.4:
+        score += 2
+    elif mom <= -1.4:
+        score -= 2
+
     pd_ = premium_discount(D, price)
     if pd_:
-        score += 1 if pd_["pos"] < 50 else -1 if pd_["pos"] > 50 else 0
+        score += 1 if pd_["pos"] < 45 else -1 if pd_["pos"] > 55 else 0
+
     bias = "لانگ" if score > 0 else "شورت" if score < 0 else "خنثی"
     strength = "قوی" if abs(score) >= 3 else "ضعیف" if abs(score) >= 1 else "خنثی"
     return bias, strength, score
@@ -1087,7 +1098,6 @@ def _candidate_side(
     if mom <= -MIN_MOMENTUM_ABS:
         if d4["trend"] == "UP" and d1["trend"] == "UP":
             return None
-        # Do not short at deep discount / accumulation unless strong downtrend + distribution
         if pos < 25.0 or ph15 == "ACCUMULATION" or ph1h == "ACCUMULATION":
             if not (d4["trend"] == "DOWN" and d1["trend"] == "DOWN" and ph15 != "ACCUMULATION" and pos >= 18.0):
                 return None
@@ -1146,7 +1156,7 @@ def _build_analysis_lines(
         trig_parts.append("سوئیپ %s در %s" % (sweep_obj["pool_type"], sweep_obj["tf"]))
     if mss_obj:
         trig_parts.append("MSS در %s" % mss_obj["tf"])
-    trig = " + ".join(trig_parts) if trig_parts else "همگرایی زون، S/R و فیبوناچی"
+    trig = " + ".join(trig_parts) if trig_parts else "همگرایی زون، S/R و فیبوناچی OTE"
 
     sup_list = intel.get("supports") or []
     res_list = intel.get("resistances") or []
@@ -1158,7 +1168,7 @@ def _build_analysis_lines(
 
     diff_pct = (entry - price) / price * 100.0 if price > 0 else 0.0
     if abs(diff_pct) <= 0.15:
-        how = "قیمت روی محدوده ورود است؛ ورود با کندل تایید 5m."
+        how = "قیمت روی محدوده OTE/زون است؛ ورود با کندل تایید 5m."
     else:
         how = "سفارش لیمیت روی %s (%+.2f%%)؛ اگر قیمت قبل از رسیدن به ورود، TP1 را لمس کرد ستاپ باطل است." % (
             fmt_price(entry), diff_pct)
@@ -1274,7 +1284,7 @@ def build_balanced_plan(
     elif zone:
         model_tag = "ICT %s" % zone["kind"]
     elif fib_lbl:
-        model_tag = "نقطه‌زن فیبو"
+        model_tag = "نقطه‌زن فیبو OTE"
     else:
         model_tag = "ساختار"
 
@@ -1340,7 +1350,7 @@ def build_balanced_plan(
     grade = "A+" if score >= 85 else "A" if score >= 75 else "B" if score >= 65 else "C"
 
     if abs(dist_pct) <= 0.15:
-        status = "ورود در محدوده؛ منتظر کندل تایید 5m"
+        status = "ورود در محدوده OTE/زون؛ منتظر کندل تایید 5m"
     else:
         status = "منتظر رسیدن قیمت به محدوده %s (%+.2f%%)" % ("لانگ" if long else "شورت", dist_pct)
 
@@ -1530,9 +1540,9 @@ def coin_analysis_fa(r: Dict[str, Any]) -> List[str]:
         verdict = "⛔ ستاپ ندارد"
 
     if side == "LONG":
-        scen = "سناریوی لانگ: واکنش به حمایت %s / %s و بازگشت + MSS؛ هدف اول %s" % (sup_txt, fib_txt, bsl_txt)
+        scen = "سناریوی لانگ: LIT/Sweep روی حمایت %s یا %s + MSS؛ هدف اول %s" % (sup_txt, fib_txt, bsl_txt)
     elif side == "SHORT":
-        scen = "سناریوی شورت: واکنش به مقاومت %s / %s و رد + MSS؛ هدف اول %s" % (res_txt, fib_txt, ssl_txt)
+        scen = "سناریوی شورت: LIT/Sweep روی مقاومت %s یا %s + MSS؛ هدف اول %s" % (res_txt, fib_txt, ssl_txt)
     else:
         scen = "خنثی: پایش حمایت %s و مقاومت %s در فاز %s" % (sup_txt, res_txt, ph_txt)
     sw_txt = " | Sweep اخیر: %s" % sw["pool_type"] if sw else ""
@@ -1557,7 +1567,7 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]], 
     else:
         btc_line = "BTC: نامشخص"
     lines = [
-        "📊 <b>تحلیل تریدر چارت‌محور (LIT + S/R + فاز + فیبو + ICT)</b> — %s" % local_now(),
+        "📊 <b>تحلیل حرفه‌ای سبک LIT + MSS + فیبو OTE (5m/15m/1H/4H)</b> — %s" % local_now(),
         "%s | %s | اهرم %.0fx | ارسال هر %.0f ساعت | آستانه امتیاز %.0f"
         % (current_session_fa(), btc_line, lev, SEND_EVERY_HOURS, MIN_SCORE),
     ]
@@ -1580,7 +1590,7 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]], 
             lines.extend(block)
     else:
         lines.append("")
-        lines.append("⏸ ستاپ تمیز و کم‌ریسک روی چارت شکل نگرفته؛ صبر برای تاییدِ ساختار منطقی‌تر است.")
+        lines.append("⏸ ستاپ تمیز با همگرایی LIT/MSS/OTE روی چارت شکل نگرفته؛ صبر برای تکمیل ساختار منطقی‌تر است.")
 
     lines.append("")
     lines.append("🧭 <b>تحلیل تک‌تک ارزها</b>")
@@ -1742,7 +1752,7 @@ def run_once(args: argparse.Namespace) -> int:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="Chart-first pro trader scanner")
+    ap = argparse.ArgumentParser(description="LIT + MSS + Fib OTE scanner")
     ap.add_argument("--symbols", default=os.getenv("SYMBOLS", DEFAULT_SYMBOLS))
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--force-send", action="store_true", help="Send immediately and update schedule state")
