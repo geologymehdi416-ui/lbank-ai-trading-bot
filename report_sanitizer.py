@@ -1,23 +1,7 @@
+# -*- coding: utf-8 -*-
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Iterable, List, Optional, Tuple
-
-
-@dataclass
-class SanitizedCoinRow:
-    symbol: str
-    price: float
-    tf_summary: str          # مثل "4H↑ 1H↓ 15m↔"
-    bias_label: str          # مثل "LONG", "SHORT", "WAIT", "NO_BIAS"
-    status_line: str         # علت کوتاه رد یا پایش
-    support: Optional[float]
-    ssl: Optional[float]
-    sweep_age: Optional[int]
-    fib_ote: Optional[Tuple[float, float]]  # فقط (0.5..0.786) معتبر
-    tp1: Optional[float]
-    fee_rt_pct: float = 0.12
-    min_tp_dist_pct: float = 0.50
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
 def sanitize_fib_ote(
@@ -26,95 +10,141 @@ def sanitize_fib_ote(
     swing_low: Optional[float],
     swing_high: Optional[float],
 ) -> Optional[Tuple[float, float]]:
-    """فقط ناحیه OTE (0.618-0.786 یا 0.5-0.786) هم‌جهت با side را برمی‌گرداند."""
+    """فقط ناحیه OTE (0.5 تا 0.786) هم‌جهت با side را برمی‌گرداند."""
     if price <= 0 or swing_low is None or swing_high is None or swing_high <= swing_low:
         return None
     span = swing_high - swing_low
-    side_u = side.upper()
-    if side_u == "LONG":
+    s = str(side).upper()
+    if s == "LONG":
         lo = swing_high - 0.786 * span
         hi = swing_high - 0.500 * span
-        if hi >= price:
-            return None
-        return (lo, hi)
-    if side_u == "SHORT":
+        return (lo, hi) if hi < price else None
+    if s == "SHORT":
         lo = swing_low + 0.500 * span
         hi = swing_low + 0.786 * span
-        if lo <= price:
-            return None
-        return (lo, hi)
+        return (lo, hi) if lo > price else None
     return None
 
 
-def valid_tp1(side: str, price: float, tp1: Optional[float], fee_rt_pct: float, min_dist_pct: float) -> Optional[float]:
+def valid_tp1(
+    side: str,
+    price: float,
+    tp1: Optional[float],
+    fee_rt_pct: float = 0.12,
+    min_dist_pct: float = 0.50,
+) -> Optional[float]:
+    """تارگت‌های خیلی نزدیک (زیر کارمزد/نویز) یا سمت اشتباه را حذف می‌کند."""
     if tp1 is None or price <= 0:
         return None
     dist_pct = abs(tp1 - price) / price * 100.0
-    required = max(min_dist_pct, fee_rt_pct * 2.5)
-    if dist_pct < required:
+    if dist_pct < max(min_dist_pct, fee_rt_pct * 2.5):
         return None
-    if side.upper() == "LONG" and tp1 <= price:
+    s = str(side).upper()
+    if s == "LONG" and tp1 <= price:
         return None
-    if side.upper() == "SHORT" and tp1 >= price:
+    if s == "SHORT" and tp1 >= price:
         return None
     return tp1
 
 
-def format_coin_row(row: SanitizedCoinRow, compact_when_no_setup: bool = True) -> str:
-    # 1) هم‌خوانی جهت با وضعیت رد
-    bias = row.bias_label.upper()
-    if "خلاف روند" in row.status_line and bias in ("LONG", "SHORT"):
-        bias = "NO_BIAS"
+def dedup_support_ssl(
+    price: float, support: Optional[float], ssl: Optional[float]
+) -> Tuple[Optional[float], Optional[float]]:
+    """اگر SSL عملاً با حمایت یکی باشد، تکراری را حذف می‌کند."""
+    if support is not None and ssl is not None and price > 0:
+        if abs(support - ssl) / price < 0.0015:
+            return support, None
+    return support, ssl
 
-    # 4) محدود کردن سن سوئیپ
-    sweep_txt = ""
-    if row.sweep_age is not None and 0 <= row.sweep_age <= 8:
-        sweep_txt = f" | Sweep:{row.sweep_age}b"
 
-    # 5) حذف تکرار حمایت و SSL
-    lvl_parts: List[str] = []
-    if row.support is not None:
-        lvl_parts.append(f"S:{row.support:g}")
-    if row.ssl is not None:
-        if row.support is None or abs(row.support - row.ssl) / max(row.price, 1e-12) >= 0.0015:
-            lvl_parts.append(f"SSL:{row.ssl:g}")
+def normalize_bias_label(side: str, status_reason: str) -> str:
+    """یک منبع واحد برای برچسب جهت."""
+    if any(k in status_reason for k in ("خلاف روند", "ستاپ ندارد", "باطل", "ممنوع")):
+        return "NO_BIAS"
+    s = str(side).upper()
+    return s if s in ("LONG", "SHORT") else "NO_BIAS"
 
-    # 2) فیبوی معتبر فقط در جهت درست
-    fib_txt = ""
-    if row.fib_ote is not None:
-        fib_txt = f" | OTE:{row.fib_ote[0]:g}-{row.fib_ote[1]:g}"
 
-    # 3) هدف اول فقط در صورت فاصله منطقی
-    tp_ok = valid_tp1(bias, row.price, row.tp1, row.fee_rt_pct, row.min_tp_dist_pct)
-    tp_txt = f" | TP1:{tp_ok:g}" if tp_ok is not None else ""
+def sanitize_coin_payload(item: Dict[str, Any]) -> Dict[str, Any]:
+    out = dict(item)
+    price = float(out.get("price") or 0.0)
+    reason = str(out.get("reason") or "")
+    side = normalize_bias_label(str(out.get("side") or "NO_BIAS"), reason)
+    out["side"] = side
 
-    if compact_when_no_setup and bias in ("NO_BIAS", "WAIT"):
-        return f"• {row.symbol} ({row.price:g}) | {row.tf_summary} | {bias}: {row.status_line}{sweep_txt}"
+    support, ssl = dedup_support_ssl(price, out.get("support"), out.get("ssl"))
+    out["support"] = support
+    out["ssl"] = ssl
 
-    base = f"• <b>{row.symbol}</b> ({row.price:g}) | {row.tf_summary} | {bias}"
-    details = " | ".join(p for p in [row.status_line, *lvl_parts] if p)
-    return f"{base} — {details}{sweep_txt}{fib_txt}{tp_txt}"
+    sweep_age = out.get("sweep_age")
+    if sweep_age is None or not (0 <= int(sweep_age) <= 8):
+        out["sweep_age"] = None
+
+    out["fib_ote"] = sanitize_fib_ote(
+        side=side,
+        price=price,
+        swing_low=out.get("swing_low"),
+        swing_high=out.get("swing_high"),
+    )
+    out["tp1"] = valid_tp1(
+        side=side,
+        price=price,
+        tp1=out.get("tp1"),
+        fee_rt_pct=float(out.get("fee_rt_pct") or 0.12),
+        min_dist_pct=float(out.get("min_dist_pct") or 0.50),
+    )
+    return out
+
+
+def format_coin_block(item: Dict[str, Any], compact_when_no_setup: bool = True) -> str:
+    c = sanitize_coin_payload(item)
+    sym = str(c.get("symbol") or "UNKNOWN")
+    px = float(c.get("price") or 0.0)
+    tf = str(c.get("tf_summary") or "")
+    side = c["side"]
+    reason = str(c.get("reason") or "بدون ستاپ")
+
+    parts: List[str] = [f"• {sym} ({px:g})"]
+    if tf:
+        parts.append(tf)
+    parts.append(f"{side}: {reason}")
+
+    if c.get("sweep_age") is not None:
+        parts.append(f"Sweep:{int(c['sweep_age'])}b")
+
+    if compact_when_no_setup and side == "NO_BIAS":
+        return " | ".join(parts)
+
+    if c.get("support") is not None:
+        parts.append(f"S:{float(c['support']):g}")
+    if c.get("ssl") is not None:
+        parts.append(f"SSL:{float(c['ssl']):g}")
+    if c.get("fib_ote") is not None:
+        lo, hi = c["fib_ote"]
+        parts.append(f"OTE:{lo:g}-{hi:g}")
+    if c.get("tp1") is not None:
+        parts.append(f"TP1:{float(c['tp1']):g}")
+
+    return " | ".join(parts)
 
 
 def split_telegram_blocks(blocks: Iterable[str], limit: int = 3800) -> List[str]:
-    """تقسیم پیام روی مرز بلوک‌ها تا هیچ کارتی وسط خط نصف نشود."""
-    messages: List[str] = []
-    current: List[str] = []
-    current_len = 0
-
-    for block in blocks:
-        b = block.strip()
+    """تقسیم پیام تلگرام فقط روی مرز بلوک هر ارز."""
+    out: List[str] = []
+    cur: List[str] = []
+    cur_len = 0
+    for blk in blocks:
+        b = blk.strip()
         if not b:
             continue
-        add_len = len(b) + (2 if current else 0)
-        if current and current_len + add_len > limit:
-            messages.append("\n\n".join(current))
-            current = [b]
-            current_len = len(b)
+        add = len(b) + (2 if cur else 0)
+        if cur and cur_len + add > limit:
+            out.append("\n\n".join(cur))
+            cur = [b]
+            cur_len = len(b)
         else:
-            current.append(b)
-            current_len += add_len
-
-    if current:
-        messages.append("\n\n".join(current))
-    return messages
+            cur.append(b)
+            cur_len += add
+    if cur:
+        out.append("\n\n".join(cur))
+    return out
