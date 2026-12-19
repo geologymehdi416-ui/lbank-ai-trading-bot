@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-signal_scanner.py (v11 - LIT + MSS + Fib OTE disciplined trader)
-----------------------------------------------------------------
+signal_scanner.py (v11.2 - LIT + MSS + Fib OTE accurate & realistic trader)
+-------------------------------------------------------------------------
 Analysis-only crypto futures signal scanner (NO order execution).
 Combines multi-timeframe structure (5m/15m/1H/4H), LIT (Inducement + Sweep),
 MSS displacement, S/R levels, Market Phase, and Fibonacci OTE (0.618-0.705).
@@ -112,6 +112,10 @@ def _clamp(x: float, lo: float = 0.0, hi: float = 20.0) -> float:
     return max(lo, min(hi, x))
 
 
+def _is_weekend_utc() -> bool:
+    return datetime.now(timezone.utc).weekday() in (5, 6)
+
+
 class ScanError(Exception):
     """Recoverable error for a single symbol / request."""
 
@@ -137,7 +141,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-lit-ote/11.0", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-lit-ote/11.2", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -665,7 +669,6 @@ def _fib_sniper_entry(
         if lg:
             legs.append(lg)
 
-    # Prioritize OTE golden pocket (0.618 - 0.705)
     ratios = [
         ("Fib 0.618 (OTE)", 0.618),
         ("Fib 0.705 (OTE)", 0.705),
@@ -730,23 +733,21 @@ def premium_discount(D: Dict[str, Dict[str, Any]], price: float) -> Optional[Dic
 
 
 def current_session_fa() -> str:
+    wk = " (آخر هفته)" if _is_weekend_utc() else ""
     utc_h = datetime.now(timezone.utc).hour
     if 0 <= utc_h < 7:
-        return "سشن آسیا"
+        return "سشن آسیا" + wk
     if 7 <= utc_h < 12:
-        return "سشن لندن"
+        return "سشن لندن" + wk
     if 12 <= utc_h < 17:
-        return "هم‌پوشانی لندن/نیویورک"
-    return "سشن نیویورک"
+        return "هم‌پوشانی لندن/نیویورک" + wk
+    return "سشن نیویورک" + wk
 
 
 def _session_bonus() -> float:
     utc_h = datetime.now(timezone.utc).hour
-    if 7 <= utc_h < 17:
-        return 2.0
-    if utc_h < 7:
-        return -1.0
-    return 0.5
+    base = 1.5 if (7 <= utc_h < 17) else (-1.0 if utc_h < 7 else 0.5)
+    return base - (1.0 if _is_weekend_utc() else 0.0)
 
 
 def _recent_momentum(D: Dict[str, Dict[str, Any]]) -> float:
@@ -792,6 +793,17 @@ def _last_closed_candle_aligned(D: Dict[str, Dict[str, Any]], side: str) -> bool
     if (o15 - c15) >= 0.45 * a15:
         return False
     return (c15 > o15) or (c5 > o5)
+
+
+def _counter_pressure_5m(D: Dict[str, Dict[str, Any]], side: str) -> bool:
+    """True if 5m shows consecutive opposing candles (needs confirmation before limit fill)."""
+    d5 = D.get("5m")
+    if not d5 or len(d5["cs"]) < 3:
+        return False
+    c5, o5 = d5["cs"].c, d5["cs"].o
+    if side == "LONG":
+        return c5[-1] < o5[-1] and c5[-2] < o5[-2] and c5[-3] < o5[-3]
+    return c5[-1] > o5[-1] and c5[-2] > o5[-2] and c5[-3] > o5[-3]
 
 
 def _flow_metrics(D: Dict[str, Dict[str, Any]], side: str) -> Tuple[float, int]:
@@ -942,8 +954,10 @@ def evaluate_five_pillars(
         flow += 5.0
     elif vol_ratio >= 1.1:
         flow += 3.0
+    elif vol_ratio < 0.7:
+        flow -= 3.0
     elif vol_ratio < 0.9:
-        flow -= 2.0
+        flow -= 1.5
     flow += min(3.0, 1.5 * hits)
     book_txt = ""
     if book is not None:
@@ -976,7 +990,14 @@ def evaluate_five_pillars(
         risk -= 2.0
     risk = _clamp(risk)
 
-    total = int(round(tech + fund + opp + flow + risk))
+    raw_total = tech + fund + opp + flow + risk
+    # پاداش/جریمه واقعی همگرایی ساختاری (نه قفل مصنوعی)
+    if sweep_obj and mss_obj:
+        raw_total += 2.0
+    if _counter_pressure_5m(D, side):
+        raw_total -= 3.0
+
+    total = int(max(0, min(100, round(raw_total))))
     grade = "A+" if total >= 85 else "A" if total >= 75 else "B" if total >= 65 else "C"
     return {
         "total_score": total, "grade": grade,
@@ -1058,10 +1079,6 @@ def _build_targets(
 
 
 def _overview_bias(D: Dict[str, Dict[str, Any]], price: float) -> Tuple[str, str, int]:
-    """
-    Combine HTF trend with live 15m/5m impulse so a sharp green/red surge off a swing
-    extreme is not falsely labeled as an opposing 'strong' bias.
-    """
     score = 0
     for tf, w in (("4h", 2), ("1h", 2), ("15m", 1)):
         t = D[tf]["trend"]
@@ -1132,6 +1149,7 @@ def _build_analysis_lines(
     ltf_tag: Optional[str],
     tp1_lbl: str,
     tp1: float,
+    counter_5m: bool,
 ) -> List[str]:
     d4, d1, d15 = D["4h"], D["1h"], D["15m"]
     long = side == "LONG"
@@ -1167,7 +1185,10 @@ def _build_analysis_lines(
         sr_txt = " | حمایت نزدیک: %s | مقاومت نزدیک: %s" % (s_str, r_str)
 
     diff_pct = (entry - price) / price * 100.0 if price > 0 else 0.0
-    if abs(diff_pct) <= 0.15:
+    if counter_5m:
+        how = "فشار کندل‌های مخالف در 5m دیده می‌شود؛ قبل از پر شدن لیمیت %s (%+.2f%%) واکنش/تایید 5m را چک کنید." % (
+            fmt_price(entry), diff_pct)
+    elif abs(diff_pct) <= 0.15:
         how = "قیمت روی محدوده OTE/زون است؛ ورود با کندل تایید 5m."
     else:
         how = "سفارش لیمیت روی %s (%+.2f%%)؛ اگر قیمت قبل از رسیدن به ورود، TP1 را لمس کرد ستاپ باطل است." % (
@@ -1346,17 +1367,20 @@ def build_balanced_plan(
         symbol, D, side, prof, ctx, sweep_obj, mss_obj, lit_obj, fib_lbl, fib_conf,
         pd_aligned, dist_pct, risk_pct, rr1, rr2, book,
     )
-    score = pillars["total_score"] - (4 if counter else 0)
+    score = max(0, min(100, pillars["total_score"] - (4 if counter else 0)))
     grade = "A+" if score >= 85 else "A" if score >= 75 else "B" if score >= 65 else "C"
 
-    if abs(dist_pct) <= 0.15:
+    counter_5m = _counter_pressure_5m(D, side)
+    if counter_5m:
+        status = "منتظر تایید 5m (فشار کندل مخالف در محدوده %s)" % ("لانگ" if long else "شورت")
+    elif abs(dist_pct) <= 0.15:
         status = "ورود در محدوده OTE/زون؛ منتظر کندل تایید 5m"
     else:
         status = "منتظر رسیدن قیمت به محدوده %s (%+.2f%%)" % ("لانگ" if long else "شورت", dist_pct)
 
     analysis = _build_analysis_lines(
         D, side, price, entry, sl, entry_src, sweep_obj, mss_obj, lit_obj, intel, pd_,
-        counter, btc_align, ltf_tag, tp1_lbl, tp1,
+        counter, btc_align, ltf_tag, tp1_lbl, tp1, counter_5m,
     )
 
     return {
