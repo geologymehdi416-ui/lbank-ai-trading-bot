@@ -80,39 +80,35 @@ def evaluate_sniper_gate(
     c5_dir = closed_candle_direction(d5)
     c15_dir = closed_candle_direction(d15)
     pd_pos = float(pd_["pos"]) if (isinstance(pd_, dict) and is_finite(pd_.get("pos"))) else None
+    strong_reversal = bool(has_mss and (has_sweep or has_lit))
 
     if side_u == "SHORT":
-        # 1) عدم ورود شورت وقتی 4H و 1H هر دو صعودیِ تمیز هستند مگر با MSS+Sweep/LIT شدید
-        if t4 == "UP" and t1 == "UP" and not (has_mss and (has_sweep or has_lit)):
+        if (t4 == "UP" and t1 == "UP") and not strong_reversal:
             return {"passed": False, "reason": "خلاف روند صعودی 4H/1H بدون تایید قوی", "quality_score": 0.0}
 
-        # 2) قفل مومنتوم: شورت در مومنتوم صعودیِ فعال ممنوع
-        if mom > -0.6:
+        if mom > -0.85:
             return {"passed": False, "reason": f"مومنتوم نزولی کافی نیست ({mom:+.2f})", "quality_score": 0.0}
 
-        # 3) تایید کندل بسته‌شده روی 5m یا 15m باید نزولی باشد
         if c5_dir != "DOWN" and c15_dir != "DOWN":
             return {"passed": False, "reason": "کندل نزولی تایید روی 5m/15m بسته نشده", "quality_score": 0.0}
 
-        # 4) عدم شورت در دیسکانتِ پایین مگر با سوئیپ سقف یا LIT-Short
-        if pd_pos is not None and pd_pos < 38.0 and not (has_sweep or has_lit):
+        if pd_pos is not None and pd_pos < 35.0 and not strong_reversal:
             return {"passed": False, "reason": f"قرارگیری در دیسکانت پایین ({pd_pos:.0f}%)", "quality_score": 0.0}
 
-        # 5) الزام به وجود حداقل یک تایید ساختاری معتبر
         if not (has_mss or (has_sweep and (has_lit or has_zone))):
             return {"passed": False, "reason": "تایید ساختاری (MSS / Sweep+Zone/LIT) کامل نیست", "quality_score": 0.0}
 
     else:  # LONG
-        if t4 == "DOWN" and t1 == "DOWN" and not (has_mss and (has_sweep or has_lit)):
+        if (t4 == "DOWN" and t1 == "DOWN") and not strong_reversal:
             return {"passed": False, "reason": "خلاف روند نزولی 4H/1H بدون تایید قوی", "quality_score": 0.0}
 
-        if mom < 0.6:
+        if mom < 0.85:
             return {"passed": False, "reason": f"مومنتوم صعودی کافی نیست ({mom:+.2f})", "quality_score": 0.0}
 
         if c5_dir != "UP" and c15_dir != "UP":
             return {"passed": False, "reason": "کندل صعودی تایید روی 5m/15m بسته نشده", "quality_score": 0.0}
 
-        if pd_pos is not None and pd_pos > 62.0 and not (has_sweep or has_lit):
+        if pd_pos is not None and pd_pos > 65.0 and not strong_reversal:
             return {"passed": False, "reason": f"قرارگیری در پریمیوم بالا ({pd_pos:.0f}%)", "quality_score": 0.0}
 
         if not (has_mss or (has_sweep and (has_lit or has_zone))):
@@ -121,22 +117,16 @@ def evaluate_sniper_gate(
     # امتیاز کیفیت برای رتبه‌بندی ستاپ‌های برتر
     score = 0.0
     if side_u == "SHORT":
-        if t4 == "DOWN":
-            score += 2.0
-        if t1 == "DOWN":
-            score += 2.0
-        if t15 == "DOWN":
-            score += 1.5
+        score += 2.0 if t4 == "DOWN" else (-1.5 if t4 == "UP" else 0.0)
+        score += 2.0 if t1 == "DOWN" else (-1.0 if t1 == "UP" else 0.0)
+        score += 1.5 if t15 == "DOWN" else 0.0
         score += min(3.5, abs(min(0.0, mom)))
         if pd_pos is not None and pd_pos >= 50.0:
             score += 1.5
     else:
-        if t4 == "UP":
-            score += 2.0
-        if t1 == "UP":
-            score += 2.0
-        if t15 == "UP":
-            score += 1.5
+        score += 2.0 if t4 == "UP" else (-1.5 if t4 == "DOWN" else 0.0)
+        score += 2.0 if t1 == "UP" else (-1.0 if t1 == "DOWN" else 0.0)
+        score += 1.5 if t15 == "UP" else 0.0
         score += min(3.5, max(0.0, mom))
         if pd_pos is not None and pd_pos <= 50.0:
             score += 1.5
@@ -149,6 +139,8 @@ def evaluate_sniper_gate(
         score += 1.5
     if has_zone:
         score += 1.0
+    if c5_dir == ("UP" if side_u == "LONG" else "DOWN") and c15_dir == ("UP" if side_u == "LONG" else "DOWN"):
+        score += 1.0
     score -= dist_pct * 0.8
 
     return {"passed": True, "reason": "تایید نقطه‌زن", "quality_score": round(score, 3)}
@@ -158,11 +150,15 @@ def pick_top_sniper_setups(
     items: List[Dict[str, Any]],
     max_setups: int = 3,
     score_key: str = "sniper_score",
+    min_score: float = 5.0,
 ) -> List[Dict[str, Any]]:
     """
-    Keeps only setups that passed the sniper gate, sorted by score descending,
-    capped at `max_setups`.
+    Keeps only setups that passed the sniper gate and meet min_score,
+    sorted by score descending, capped at `max_setups`.
     """
-    valid = [x for x in items if x.get("sniper_passed") is True]
+    valid = [
+        x for x in items
+        if x.get("sniper_passed") is True and float(x.get(score_key, 0.0)) >= min_score
+    ]
     valid.sort(key=lambda x: float(x.get(score_key, 0.0)), reverse=True)
     return valid[: max(0, int(max_setups))]
