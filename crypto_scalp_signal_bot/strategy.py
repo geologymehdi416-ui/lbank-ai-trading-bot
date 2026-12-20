@@ -1,32 +1,45 @@
+
 import pandas as pd
 import numpy as np
 
 
 def ema(series, period):
-    return series.ewm(span=period, adjust=False).mean()
+    return series.ewm(
+        span=period,
+        adjust=False
+    ).mean()
 
 
 def rsi(series, period=14):
     delta = series.diff()
+
     gain = delta.clip(lower=0).ewm(
-        alpha=1 / period, adjust=False
+        alpha=1 / period,
+        adjust=False
     ).mean()
+
     loss = (-delta.clip(upper=0)).ewm(
-        alpha=1 / period, adjust=False
+        alpha=1 / period,
+        adjust=False
     ).mean()
+
     rs = gain / loss.replace(0, np.nan)
+
     return 100 - (100 / (1 + rs))
 
 
 def atr(df, period=14):
     previous = df["close"].shift(1)
+
     tr = pd.concat([
         df["high"] - df["low"],
         (df["high"] - previous).abs(),
         (df["low"] - previous).abs()
     ], axis=1).max(axis=1)
+
     return tr.ewm(
-        alpha=1 / period, adjust=False
+        alpha=1 / period,
+        adjust=False
     ).mean()
 
 
@@ -34,20 +47,27 @@ def vwap(df):
     typical = (
         df["high"] + df["low"] + df["close"]
     ) / 3
+
     day = df["timestamp"].dt.strftime("%Y-%m-%d")
     pv = typical * df["volume"]
+
     cumulative_pv = pv.groupby(day).cumsum()
     cumulative_volume = df["volume"].groupby(day).cumsum()
-    return cumulative_pv / cumulative_volume.replace(0, np.nan)
+
+    return cumulative_pv / cumulative_volume.replace(
+        0, np.nan
+    )
 
 
 def indicators(df):
     df = df.copy()
+
     df["ema20"] = ema(df["close"], 20)
     df["ema50"] = ema(df["close"], 50)
     df["rsi"] = rsi(df["close"], 14)
     df["atr"] = atr(df, 14)
     df["vwap"] = vwap(df)
+
     return df
 
 
@@ -64,13 +84,20 @@ def generate_signal(symbol, frames, config):
     previous_s = setup.iloc[-2]
     c = trigger.iloc[-1]
 
-    if pd.isna(t["ema20"]) or pd.isna(s["vwap"]):
+    if (
+        pd.isna(t["ema20"])
+        or pd.isna(t["ema50"])
+        or pd.isna(s["vwap"])
+        or pd.isna(s["ema20"])
+        or pd.isna(s["rsi"])
+    ):
         return None
 
     bullish = (
         t["ema20"] > t["ema50"]
         and t["close"] > t["ema20"]
     )
+
     bearish = (
         t["ema20"] < t["ema50"]
         and t["close"] < t["ema20"]
@@ -91,29 +118,44 @@ def generate_signal(symbol, frames, config):
     )
 
     previous_candles = trigger.iloc[-6:-1]
+
     prior_high = previous_candles["high"].max()
     prior_low = previous_candles["low"].min()
 
     avg_volume = trigger["volume"].iloc[-21:-1].mean()
+
     volume_ok = (
-        c["volume"] >
+        pd.notna(avg_volume)
+        and c["volume"] >
         config["volume_multiplier"] * avg_volume
     )
 
     side = None
 
-    if bullish and long_pullback and c["close"] > prior_high and volume_ok:
+    if (
+        bullish
+        and long_pullback
+        and c["close"] > prior_high
+        and volume_ok
+    ):
         side = "LONG"
 
-    elif bearish and short_pullback and c["close"] < prior_low and volume_ok:
+    elif (
+        bearish
+        and short_pullback
+        and c["close"] < prior_low
+        and volume_ok
+    ):
         side = "SHORT"
 
     if side is None:
         return None
 
     entry = float(c["close"])
+
     recent = trigger.iloc[-8:-1]
     current_atr = float(atr(trigger, 14).iloc[-1])
+
     buffer = config["stop_atr_buffer"] * current_atr
 
     if side == "LONG":
@@ -131,16 +173,18 @@ def generate_signal(symbol, frames, config):
     if stop_pct > config["max_stop_pct"]:
         return None
 
-    risk = (
-        config["account_balance_usd"]
-        * config["risk_fraction"]
-    )
+    # Use the same account balance key as config.json.
+    balance = config["account_balance"]
+
+    risk = balance * config["risk_fraction"]
 
     fee = 2 * config["assumed_fee_per_side"]
+
     notional = risk / (stop_pct + fee)
+
     notional = min(
         notional,
-        config["account_balance_usd"] * config["max_leverage"]
+        balance * config["max_leverage"]
     )
 
     if side == "LONG":
