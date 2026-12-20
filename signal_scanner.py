@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-signal_scanner.py (v11.6 - LIT + MSS + Golden Fib OTE 0.618-0.786)
-------------------------------------------------------------------
+signal_scanner.py (v12.0 - LIT + MSS + Golden Fib OTE 0.618-0.786 + 3-Layer Cards)
+---------------------------------------------------------------------------------
 Analysis-only crypto futures signal scanner (NO order execution).
 Combines multi-timeframe structure (5m/15m/1H/4H), LIT (Inducement + Sweep),
-MSS displacement, S/R levels, Market Phase, and Golden Fibonacci OTE (0.618/0.705/0.786).
+MSS displacement, S/R levels, Market Phase, Golden Fibonacci OTE (0.618/0.705/0.786),
+and clear per-symbol scenario cards without contradictory RANGE labels.
 """
 from __future__ import annotations
 
@@ -173,6 +174,21 @@ def _clamp(x: float, lo: float = 0.0, hi: float = 20.0) -> float:
     return max(lo, min(hi, x))
 
 
+def _pct_dist(a: float, b: float) -> float:
+    if a <= 0:
+        return 0.0
+    return ((b - a) / a) * 100.0
+
+
+def _trend_arrows(D: Dict[str, Dict[str, Any]]) -> str:
+    mp = {"UP": "↑", "DOWN": "↓", "RANGE": "→"}
+    return "4H%s/1H%s/15m%s" % (
+        mp.get(D["4h"]["trend"], "→"),
+        mp.get(D["1h"]["trend"], "→"),
+        mp.get(D["15m"]["trend"], "→"),
+    )
+
+
 def _is_weekend_utc() -> bool:
     return datetime.now(timezone.utc).weekday() in (5, 6)
 
@@ -202,7 +218,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-lit-ote/11.6", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-lit-ote/12.0", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -222,10 +238,10 @@ def http_json(
             raise ScanError(last_err)
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             last_err = "network: %s" % (getattr(e, "reason", None) or e)
-            time.sleep(min(1.5 * attempt, 5.0))
+            time.sleep(min(float(1.5 * attempt), 5.0))
         except (json.JSONDecodeError, ValueError):
             last_err = "invalid JSON"
-            time.sleep(min(1.5 * attempt, 5.0))
+            time.sleep(min(float(1.5 * attempt), 5.0))
     raise ScanError("request failed (%s)" % last_err)
 
 
@@ -738,7 +754,6 @@ def _fib_sniper_entry(
         if lg:
             legs.append(lg)
 
-    # اولویت اول با 0.705 (Sweet Spot)، سپس 0.618 و 0.786
     ratios = [
         ("Fib 0.705 (Golden OTE)", 0.705, 0),
         ("Fib 0.618 (OTE)", 0.618, 1),
@@ -756,8 +771,6 @@ def _fib_sniper_entry(
             continue
 
         for r_lbl, r_val, prio in ratios:
-            # LONG: اصلاح از سقف به سمت دیسکانت (hi - r*span)
-            # SHORT: اصلاح از کف به سمت پریمیوم (lo + r*span)
             lvl = (hi - r_val * span) if side == "LONG" else (lo + r_val * span)
             if side == "LONG" and lvl > price * 1.001:
                 continue
@@ -790,6 +803,38 @@ def _fib_sniper_entry(
     if best_proximal:
         return best_proximal[2], best_proximal[3], False
     return None
+
+
+def _best_ote_for_side(
+    D: Dict[str, Dict[str, Any]], side: str, price: float
+) -> Optional[Dict[str, Any]]:
+    """پیدا کردن نزدیک‌ترین OTE طلایی (0.618-0.786) همراه با درصد فاصله از قیمت."""
+    if side not in ("LONG", "SHORT") or price <= 0:
+        return None
+    best: Optional[Dict[str, Any]] = None
+    for tf_name, bars in (("15m", 80), ("1h", 120), ("4h", 120)):
+        lg = active_chart_leg(D[tf_name], bars)
+        if not lg:
+            continue
+        hi, lo = max(lg["A"], lg["B"]), min(lg["A"], lg["B"])
+        ote = sanitize_fib_ote(side, price, lo, hi)
+        if not ote:
+            continue
+        span = hi - lo
+        sweet = (hi - 0.705 * span) if side == "LONG" else (lo + 0.705 * span)
+        mid = (ote[0] + ote[1]) / 2.0
+        dist_abs = abs(_pct_dist(price, mid))
+        cand = {
+            "tf": tf_name,
+            "lo": ote[0],
+            "hi": ote[1],
+            "sweet": sweet,
+            "dist_pct": _pct_dist(price, sweet),
+            "dist_abs": dist_abs,
+        }
+        if best is None or cand["dist_abs"] < best["dist_abs"]:
+            best = cand
+    return best
 
 
 def premium_discount(D: Dict[str, Dict[str, Any]], price: float) -> Optional[Dict[str, Any]]:
@@ -1528,23 +1573,23 @@ def full_entry_block_fa(r: Dict[str, Any]) -> Optional[List[str]]:
     return lines
 
 
-def _format_ote_summary(D: Dict[str, Dict[str, Any]], side: str, price: float) -> str:
-    if side not in ("LONG", "SHORT"):
-        return "-"
-    for tf_name, bars in (("1h", 120), ("4h", 120), ("15m", 80)):
-        lg = active_chart_leg(D[tf_name], bars)
-        if not lg:
-            continue
-        hi = max(lg["A"], lg["B"])
-        lo = min(lg["A"], lg["B"])
-        ote = sanitize_fib_ote(side, price, lo, hi)
-        if ote:
-            span = hi - lo
-            sweet = (hi - 0.705 * span) if side == "LONG" else (lo + 0.705 * span)
-            return "OTE(0.618-0.786) %s-%s | 0.705:%s [%s]" % (
-                fmt_price(ote[0]), fmt_price(ote[1]), fmt_price(sweet), tf_name
-            )
-    return "-"
+def _clean_reason_fa(why: List[str], has_sweep: bool, has_mss: bool, ote_info: Optional[Dict[str, Any]]) -> str:
+    raw = (why[0] if why else "").strip()
+    if not raw:
+        return "نیاز به تایید کندلی"
+    if "ساختار موج" in raw:
+        if ote_info and ote_info["dist_abs"] > 3.0:
+            return "OTE %.1f%% دورتر است" % ote_info["dist_abs"]
+        if has_sweep and not has_mss:
+            return "Sweep شده؛ منتظر MSS"
+        return "مومنتوم/حجم ضعیف"
+    if "خلاف 4H/1H" in raw:
+        return "تضاد تایم‌فریم بالا"
+    if "کندل آخر" in raw:
+        return "کندل آخر مخالف"
+    if "محرک کامل نیست" in raw:
+        return "هم‌پوشانی زون/OTE ناقص"
+    return raw
 
 
 def _clear_bias_for_coin(r: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[str, str]:
@@ -1553,28 +1598,30 @@ def _clear_bias_for_coin(r: Dict[str, Any], ctx: Dict[str, Any]) -> Tuple[str, s
     t4, t1, t15 = D["4h"]["trend"], D["1h"]["trend"], D["15m"]["trend"]
 
     if plan and _is_top_tradable(plan):
-        return plan["side"], "تاییدشده"
+        return ("%s_READY" % plan["side"]), "تاییدشده"
     if plan:
-        return plan["side"], "پایش"
+        return ("%s_WATCH" % plan["side"]), "پایش"
 
     votes = 0
     for t, w in ((t4, 2), (t1, 2), (t15, 1)):
         votes += w if t == "UP" else (-w if t == "DOWN" else 0)
 
     if votes >= 2:
-        base_side = "LONG"
+        base = "LONG"
     elif votes <= -2:
-        base_side = "SHORT"
+        base = "SHORT"
     else:
-        base_side = "RANGE"
+        base = "RANGE"
 
-    if base_side == "LONG" and ctx.get("btc_dumping"):
-        return "SHORT_WATCH", "لانگ محتاطانه نیست (ریزش BTC)"
-    if base_side == "LONG" and t1 == "DOWN":
-        return "SHORT_WATCH", "مخالفت 1H"
-    if base_side == "SHORT" and t4 == "UP" and t1 == "UP":
-        return "LONG_WATCH", "خلاف HTF"
-    return base_side, "انتظار تایید"
+    if base == "LONG" and ctx.get("btc_dumping"):
+        return "SHORT_WATCH", "ریزش BTC (لانگ محدود)"
+    if base == "LONG" and t1 == "DOWN":
+        return "SHORT_WATCH", "فشار 1H نزولی"
+    if base == "SHORT" and t4 == "UP" and t1 == "UP":
+        return "LONG_WATCH", "حمایت HTF"
+    if base == "RANGE":
+        return "RANGE_WAIT", "فشرده"
+    return ("%s_WATCH" % base), "انتظار تایید"
 
 
 def coin_analysis_fa(r: Dict[str, Any], compact_mode: bool = False, ctx: Optional[Dict[str, Any]] = None) -> List[str]:
@@ -1586,19 +1633,20 @@ def coin_analysis_fa(r: Dict[str, Any], compact_mode: bool = False, ctx: Optiona
     intel = r.get("intel") or _build_chart_intel(D, price)
     plan = r.get("plan")
     why = r.get("why") or []
-    pd_ = premium_discount(D, price)
-    pd_txt = "%s %.0f%%" % (pd_["zone"], pd_["pos"]) if pd_ else "-"
-    trend = "4H %s/1H %s/15m %s" % (
-        TREND_FA[D["4h"]["trend"]], TREND_FA[D["1h"]["trend"]], TREND_FA[D["15m"]["trend"]]
-    )
 
+    arrows = _trend_arrows(D)
     bias, state_lbl = _clear_bias_for_coin(r, ctx)
-    side_for_ote = "LONG" if "LONG" in bias else ("SHORT" if "SHORT" in bias else "NO_BIAS")
 
-    sw = None
-    if side_for_ote in ("LONG", "SHORT"):
-        pen = prof.get("sweep_pen_atr", 0.05)
-        sw = detect_sweep(D["15m"], side_for_ote, 8, pen) or detect_sweep(D["5m"], side_for_ote, 8, pen)
+    if "LONG" in bias:
+        side_for_ote = "LONG"
+    elif "SHORT" in bias:
+        side_for_ote = "SHORT"
+    else:
+        side_for_ote = "SHORT" if D["1h"]["trend"] == "DOWN" else "LONG"
+
+    pen = prof.get("sweep_pen_atr", 0.05)
+    sw = detect_sweep(D["15m"], side_for_ote, 8, pen) or detect_sweep(D["5m"], side_for_ote, 8, pen)
+    mss = detect_displacement_mss(D["15m"], side_for_ote, sw)
 
     sup_list = intel.get("supports") or []
     res_list = intel.get("resistances") or []
@@ -1608,45 +1656,44 @@ def coin_analysis_fa(r: Dict[str, Any], compact_mode: bool = False, ctx: Optiona
 
     sup_txt = fmt_price(sup_clean) if sup_clean is not None else "-"
     res_txt = fmt_price(res_raw) if res_raw is not None else "-"
-    ote_txt = _format_ote_summary(D, side_for_ote, price)
+    ote_info = _best_ote_for_side(D, side_for_ote, price)
+
+    if ote_info:
+        ote_txt = "OTE[%s] %s-%s (0.705:%s | %+.1f%%)" % (
+            ote_info["tf"],
+            fmt_price(ote_info["lo"]),
+            fmt_price(ote_info["hi"]),
+            fmt_price(ote_info["sweet"]),
+            ote_info["dist_pct"],
+        )
+    else:
+        ote_txt = "OTE: نامعتبر"
 
     if plan and _is_top_tradable(plan):
         action = "ورود %s @ %s | SL %s | TP1 %s (امتیاز %d)" % (
             plan["side"], fmt_price(plan["entry"]), fmt_price(plan["sl"]), fmt_price(plan["tp1"]), plan["score"]
         )
     elif plan:
-        action = "پایش %s | ورود %s | SL %s (امتیاز %d)" % (
-            plan["side"], fmt_price(plan["entry"]), fmt_price(plan["sl"]), plan["score"]
+        action = "پایش %s @ %s | SL %s | TP1 %s (امتیاز %d)" % (
+            plan["side"], fmt_price(plan["entry"]), fmt_price(plan["sl"]), fmt_price(plan["tp1"]), plan["score"]
         )
     else:
-        reason_short = why[0] if why else "همگرایی کامل نیست"
-        if side_for_ote == "SHORT":
-            action = "پولبک به %s برای شورت؛ ابطال بالای %s (%s)" % (res_txt, res_txt, reason_short)
-        elif side_for_ote == "LONG":
-            action = "واکنش به %s برای لانگ؛ ابطال زیر %s (%s)" % (sup_txt, sup_txt, reason_short)
+        reason = _clean_reason_fa(why, bool(sw), bool(mss), ote_info)
+        if bias == "RANGE_WAIT":
+            action = "محدوده %s–%s؛ ورود فقط با شکست/کلوز (علت: %s)" % (sup_txt, res_txt, reason)
+        elif side_for_ote == "SHORT":
+            action = "سناریو شورت: واکنش به R:%s | ابطال >%s | %s" % (res_txt, res_txt, reason)
         else:
-            action = "رنج بین %s و %s (%s)" % (sup_txt, res_txt, reason_short)
+            action = "سناریو لانگ: واکنش به S:%s | ابطال <%s | %s" % (sup_txt, sup_txt, reason)
 
-    sw_part = " | Sweep:%db" % sw["age"] if sw else ""
-    ote_part = " | %s" % ote_txt if ote_txt != "-" else ""
-    ssl_part = " | SSL:%s" % fmt_price(ssl_clean) if ssl_clean is not None else ""
-
-    if compact_mode and not (plan and _is_top_tradable(plan)):
-        return [
-            "• <b>%s</b> (%s) | <b>%s</b> (%s) | %s%s%s" % (
-                html.escape(r["symbol"]), fmt_price(price), html.escape(bias), html.escape(state_lbl),
-                html.escape(action), html.escape(sw_part), html.escape(ote_part),
-            )
-        ]
+    sw_txt = " | Sw:%db" % sw["age"] if sw else ""
+    ssl_txt = " | SSL:%s" % fmt_price(ssl_clean) if ssl_clean is not None else ""
 
     return [
-        "<b>%s</b> (%s) | <b>%s</b> | %s | %s%s" % (
-            html.escape(r["symbol"]), fmt_price(price), html.escape(bias), html.escape(trend),
-            html.escape(pd_txt), html.escape(sw_part),
+        "• <b>%s</b> (<code>%s</code>) | <code>%s</code> | <b>%s</b> <i>(%s)</i>%s" % (
+            html.escape(r["symbol"]), fmt_price(price), arrows, html.escape(bias), html.escape(state_lbl), html.escape(sw_txt),
         ),
-        "• S:%s / R:%s%s%s | %s" % (
-            sup_txt, res_txt, html.escape(ssl_part), html.escape(ote_part), html.escape(action),
-        ),
+        "  ↳ %s%s | %s" % (ote_txt, html.escape(ssl_txt), html.escape(action)),
     ]
 
 
@@ -1682,7 +1729,7 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]], 
         for _, _, _, block in shown:
             header_lines.append("\n".join(block))
     else:
-        header_lines.append("\n⏸ ستاپ تاییدشده مستقیم ثبت نشد؛ نقاط طلایی OTE و سناریوی هر ارز در ادامه:")
+        header_lines.append("\n⏸ ستاپ تاییدشده مستقیم ثبت نشد؛ کارت سناریوی هر ارز در ادامه:")
 
     coin_blocks: List[str] = []
     for r in results:
