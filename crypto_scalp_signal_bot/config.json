@@ -1,9 +1,9 @@
 {
   "symbols": [
-    "BTC/USDT",
-    "ETH/USDT"
+    "BTC/USDT:USDT",
+    "ETH/USDT:USDT"
   ],
-  "account_balance_usd": 500,
+  "account_balance": 500,
   "risk_fraction": 0.005,
   "max_leverage": 3,
   "assumed_fee_per_side": 0.0005,
