@@ -40,16 +40,14 @@ class LBankClient:
             "ex-timestamp": str(time.time_ns())
         }
 
-        log.info("Requesting LBank: %s", endpoint)
-
         response = self.session.post(
             BASE_URL + endpoint,
             json=payload,
             headers=headers,
-            timeout=15
+            timeout=20
         )
-
         response.raise_for_status()
+
         result = response.json()
 
         if str(result.get("code")) != "200":
@@ -154,6 +152,10 @@ def load_config():
     if not config["symbols"]:
         raise ValueError("No symbols configured")
 
+    config["poll_seconds"] = max(
+        60, int(config["poll_seconds"])
+    )
+
     return config
 
 
@@ -255,9 +257,7 @@ def send_telegram(signal):
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
 
     if not token or not chat_id:
-        log.error(
-            "Telegram secrets are missing. Signal was not sent."
-        )
+        log.error("Telegram secrets are missing.")
         return False
 
     message = (
@@ -284,7 +284,7 @@ def send_telegram(signal):
                 "text": message,
                 "disable_web_page_preview": True
             },
-            timeout=15
+            timeout=20
         )
 
         response.raise_for_status()
@@ -310,12 +310,6 @@ def run_once(exchange, config, state):
             frames = {}
 
             for timeframe in TIMEFRAMES:
-                log.info(
-                    "Fetching %s candles for %s",
-                    timeframe,
-                    symbol
-                )
-
                 frames[timeframe] = fetch_frame(
                     exchange,
                     symbol,
@@ -353,8 +347,6 @@ def run_once(exchange, config, state):
                 datetime.now(timezone.utc).isoformat()
             )
 
-            save_signal(signal)
-
             log.info(
                 "New signal found: %s %s",
                 symbol,
@@ -364,11 +356,12 @@ def run_once(exchange, config, state):
             sent = send_telegram(signal)
 
             if sent:
+                save_signal(signal)
                 state["last_signal_keys"][symbol] = key
                 save_state(state)
             else:
                 log.error(
-                    "%s: signal not marked as sent; it can be retried",
+                    "%s: Telegram failed; signal will be retried",
                     symbol
                 )
 
@@ -377,7 +370,7 @@ def run_once(exchange, config, state):
 
 
 def main():
-    log.info("Starting one-cycle LBank signal bot")
+    log.info("Starting continuous LBank signal bot")
 
     config = load_config()
     state = load_state()
@@ -390,15 +383,36 @@ def main():
 
     log.info("LBank connection verified")
     log.info("Symbols: %s", config["symbols"])
+    log.info(
+        "Scan interval: %s seconds",
+        config["poll_seconds"]
+    )
 
-    run_once(exchange, config, state)
+    while True:
+        started = time.monotonic()
 
-    log.info("One-cycle test completed")
+        log.info("========== NEW SCAN CYCLE ==========")
+        run_once(exchange, config, state)
+
+        elapsed = time.monotonic() - started
+        wait_time = max(
+            1,
+            config["poll_seconds"] - elapsed
+        )
+
+        log.info(
+            "Scan completed. Next scan in %.1f seconds",
+            wait_time
+        )
+
+        time.sleep(wait_time)
 
 
 if __name__ == "__main__":
     try:
         main()
+    except KeyboardInterrupt:
+        log.info("Bot stopped manually")
     except Exception:
         log.exception("Bot startup failed")
         raise
