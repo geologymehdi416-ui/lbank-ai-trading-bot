@@ -2,6 +2,7 @@
 import csv
 import json
 import logging
+import os
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -39,7 +40,7 @@ class LBankClient:
             "ex-timestamp": str(time.time_ns())
         }
 
-        log.info("Requesting LBank endpoint: %s", endpoint)
+        log.info("Requesting LBank: %s", endpoint)
 
         response = self.session.post(
             BASE_URL + endpoint,
@@ -131,10 +132,15 @@ def load_config():
         config = json.load(f)
 
     required = [
-        "symbols", "candle_limit", "poll_seconds",
-        "account_balance", "risk_fraction",
-        "max_leverage", "assumed_fee_per_side",
-        "max_stop_pct", "stop_atr_buffer",
+        "symbols",
+        "candle_limit",
+        "poll_seconds",
+        "account_balance",
+        "risk_fraction",
+        "max_leverage",
+        "assumed_fee_per_side",
+        "max_stop_pct",
+        "stop_atr_buffer",
         "volume_multiplier"
     ]
 
@@ -157,8 +163,10 @@ def load_state():
             state = json.loads(
                 STATE_PATH.read_text(encoding="utf-8")
             )
+
             if "last_signal_keys" in state:
                 return state
+
         except (json.JSONDecodeError, OSError):
             log.warning("Could not read state.json")
 
@@ -173,16 +181,25 @@ def save_state(state):
 
 
 def fetch_frame(exchange, symbol, timeframe, limit):
-    candles = exchange.fetch_ohlcv(symbol, timeframe, limit)
+    candles = exchange.fetch_ohlcv(
+        symbol,
+        timeframe,
+        limit
+    )
 
     df = pd.DataFrame(candles)
 
     df["timestamp"] = pd.to_datetime(
-        df["timestamp"], unit="ms", utc=True
+        df["timestamp"],
+        unit="ms",
+        utc=True
     )
 
     for column in ["open", "high", "low", "close", "volume"]:
-        df[column] = pd.to_numeric(df[column], errors="coerce")
+        df[column] = pd.to_numeric(
+            df[column],
+            errors="coerce"
+        )
 
     df = df.dropna().reset_index(drop=True)
 
@@ -199,25 +216,90 @@ def fetch_frame(exchange, symbol, timeframe, limit):
 
 def save_signal(signal):
     fields = [
-        "timestamp_utc", "symbol", "side", "entry",
-        "stop_loss", "take_profit_1", "take_profit_2",
-        "risk_usd", "position_notional_usd", "stop_pct",
+        "timestamp_utc",
+        "symbol",
+        "side",
+        "entry",
+        "stop_loss",
+        "take_profit_1",
+        "take_profit_2",
+        "risk_usd",
+        "position_notional_usd",
+        "stop_pct",
         "reason"
     ]
 
     exists = SIGNALS_PATH.exists()
 
     with SIGNALS_PATH.open(
-        "a", newline="", encoding="utf-8"
+        "a",
+        newline="",
+        encoding="utf-8"
     ) as f:
-        writer = csv.DictWriter(f, fieldnames=fields)
+        writer = csv.DictWriter(
+            f,
+            fieldnames=fields
+        )
 
         if not exists:
             writer.writeheader()
 
         writer.writerow({
-            key: signal.get(key, "") for key in fields
+            key: signal.get(key, "")
+            for key in fields
         })
+
+
+def send_telegram(signal):
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+
+    if not token or not chat_id:
+        log.error(
+            "Telegram secrets are missing. Signal was not sent."
+        )
+        return False
+
+    message = (
+        "NEW CRYPTO SCALP SIGNAL\n\n"
+        f"Symbol: {signal.get('symbol', '')}\n"
+        f"Side: {signal.get('side', '')}\n"
+        f"Entry: {signal.get('entry', '')}\n"
+        f"Stop Loss: {signal.get('stop_loss', '')}\n"
+        f"Take Profit 1: {signal.get('take_profit_1', '')}\n"
+        f"Take Profit 2: {signal.get('take_profit_2', '')}\n"
+        f"Risk USD: {signal.get('risk_usd', '')}\n"
+        f"Position USD: {signal.get('position_notional_usd', '')}\n"
+        f"Reason: {signal.get('reason', '')}\n\n"
+        "Signal only. No order was placed."
+    )
+
+    url = f"https://api.telegram.org/bot{token}/sendMessage"
+
+    try:
+        response = requests.post(
+            url,
+            json={
+                "chat_id": chat_id,
+                "text": message,
+                "disable_web_page_preview": True
+            },
+            timeout=15
+        )
+
+        response.raise_for_status()
+        result = response.json()
+
+        if not result.get("ok"):
+            log.error("Telegram rejected message: %s", result)
+            return False
+
+        log.info("Telegram message sent successfully")
+        return True
+
+    except requests.RequestException:
+        log.exception("Telegram sending failed")
+        return False
 
 
 def run_once(exchange, config, state):
@@ -230,7 +312,8 @@ def run_once(exchange, config, state):
             for timeframe in TIMEFRAMES:
                 log.info(
                     "Fetching %s candles for %s",
-                    timeframe, symbol
+                    timeframe,
+                    symbol
                 )
 
                 frames[timeframe] = fetch_frame(
@@ -247,7 +330,11 @@ def run_once(exchange, config, state):
                     len(frames[timeframe])
                 )
 
-            signal = generate_signal(symbol, frames, config)
+            signal = generate_signal(
+                symbol,
+                frames,
+                config
+            )
 
             if not signal:
                 log.info("%s: no signal found", symbol)
@@ -268,23 +355,29 @@ def run_once(exchange, config, state):
 
             save_signal(signal)
 
-            log.info("NEW SIGNAL: %s %s", symbol, signal["side"])
-            log.info("Entry: %s", signal["entry"])
-            log.info("Stop Loss: %s", signal["stop_loss"])
-            log.info("TP1: %s", signal["take_profit_1"])
-            log.info("TP2: %s", signal["take_profit_2"])
-            log.info("Risk USD: %s", signal["risk_usd"])
-            log.info("Reason: %s", signal["reason"])
+            log.info(
+                "New signal found: %s %s",
+                symbol,
+                signal["side"]
+            )
 
-            state["last_signal_keys"][symbol] = key
-            save_state(state)
+            sent = send_telegram(signal)
+
+            if sent:
+                state["last_signal_keys"][symbol] = key
+                save_state(state)
+            else:
+                log.error(
+                    "%s: signal not marked as sent; it can be retried",
+                    symbol
+                )
 
         except Exception:
             log.exception("%s processing error", symbol)
 
 
 def main():
-    log.info("Starting one-cycle test")
+    log.info("Starting one-cycle LBank signal bot")
 
     config = load_config()
     state = load_state()
@@ -300,7 +393,7 @@ def main():
 
     run_once(exchange, config, state)
 
-    log.info("One-cycle test completed successfully")
+    log.info("One-cycle test completed")
 
 
 if __name__ == "__main__":
