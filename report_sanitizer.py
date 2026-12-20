@@ -10,17 +10,17 @@ def sanitize_fib_ote(
     swing_low: Optional[float],
     swing_high: Optional[float],
 ) -> Optional[Tuple[float, float]]:
-    """فقط ناحیه OTE (0.5 تا 0.786) هم‌جهت با side را برمی‌گرداند."""
+    """فقط ناحیه طلایی OTE (0.618 تا 0.786) هم‌جهت با side را برمی‌گرداند."""
     if price <= 0 or swing_low is None or swing_high is None or swing_high <= swing_low:
         return None
     span = swing_high - swing_low
     s = str(side).upper()
     if s == "LONG":
         lo = swing_high - 0.786 * span
-        hi = swing_high - 0.500 * span
+        hi = swing_high - 0.618 * span
         return (lo, hi) if hi < price else None
     if s == "SHORT":
-        lo = swing_low + 0.500 * span
+        lo = swing_low + 0.618 * span
         hi = swing_low + 0.786 * span
         return (lo, hi) if lo > price else None
     return None
@@ -121,7 +121,7 @@ def format_coin_block(item: Dict[str, Any], compact_when_no_setup: bool = True) 
         parts.append(f"SSL:{float(c['ssl']):g}")
     if c.get("fib_ote") is not None:
         lo, hi = c["fib_ote"]
-        parts.append(f"OTE:{lo:g}-{hi:g}")
+        parts.append(f"OTE(0.618-0.786):{lo:g}-{hi:g}")
     if c.get("tp1") is not None:
         parts.append(f"TP1:{float(c['tp1']):g}")
 
