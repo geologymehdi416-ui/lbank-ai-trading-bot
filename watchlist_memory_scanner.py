@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-watchlist_memory_scanner.py  (v5)
----------------------------------
+watchlist_memory_scanner.py  (v5.1)
+-----------------------------------
 Analysis-only stateful watchlist scanner (NO order execution).
 
 v5 changes (shared sniper_filter.py is NOT modified):
@@ -51,9 +51,14 @@ from signal_scanner import (
     pick_ict_zone,
     premium_discount,
     send_telegram,
-    split_message,
     write_report_file,
 )
+
+try:
+    from signal_scanner import split_message as _scanner_split_message
+except ImportError:
+    _scanner_split_message = None
+
 from sniper_filter import evaluate_sniper_gate, is_finite
 
 log = logging.getLogger("watchlist_memory_scanner")
@@ -81,6 +86,28 @@ FUTURES_TF_MAP = {
 }
 
 SIDE_FA = {"LONG": "لانگ", "SHORT": "شورت"}
+
+
+def split_message(text: str, limit: int = 3800) -> List[str]:
+    if callable(_scanner_split_message):
+        return _scanner_split_message(text, limit=limit)
+    chunks: List[str] = []
+    cur = ""
+    for line in text.split("\n"):
+        while len(line) > limit:
+            if cur:
+                chunks.append(cur)
+                cur = ""
+            chunks.append(line[:limit])
+            line = line[limit:]
+        if len(cur) + len(line) + 1 > limit:
+            chunks.append(cur)
+            cur = line
+        else:
+            cur = f"{cur}\n{line}" if cur else line
+    if cur:
+        chunks.append(cur)
+    return chunks
 
 
 def to_plain(text: str) -> str:
