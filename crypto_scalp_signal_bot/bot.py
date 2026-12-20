@@ -21,7 +21,8 @@ TIMEFRAMES = ["1m", "5m", "15m"]
 
 logging.basicConfig(
     level=logging.INFO,
-    format="%(asctime)s | %(levelname)s | %(message)s"
+    format="%(asctime)s | %(levelname)s | %(message)s",
+    force=True
 )
 log = logging.getLogger("lbank-scalp-bot")
 
@@ -38,20 +39,20 @@ class LBankClient:
             "ex-timestamp": str(time.time_ns())
         }
 
+        log.info("Requesting LBank endpoint: %s", endpoint)
+
         response = self.session.post(
             BASE_URL + endpoint,
             json=payload,
             headers=headers,
-            timeout=20
+            timeout=15
         )
 
         response.raise_for_status()
         result = response.json()
 
         if str(result.get("code")) != "200":
-            raise RuntimeError(
-                f"LBank API error: {result}"
-            )
+            raise RuntimeError(f"LBank API error: {result}")
 
         return result.get("data", {})
 
@@ -70,20 +71,15 @@ class LBankClient:
 
         if not markets:
             raise ValueError(
-                f"LBank linear market not found: {market_symbol}"
+                f"Linear market not found: {market_symbol}"
             )
 
-        market = markets[0]
-
-        if market.get("status") != "online":
+        if markets[0].get("status") != "online":
             raise ValueError(
                 f"Market is not online: {market_symbol}"
             )
 
-        log.info(
-            "LBank linear market verified: %s",
-            market_symbol
-        )
+        log.info("Market verified: %s", market_symbol)
 
     def fetch_ohlcv(self, symbol, timeframe, limit):
         market_symbol = to_lbank_symbol(symbol)
@@ -103,7 +99,7 @@ class LBankClient:
 
         if not rows:
             raise ValueError(
-                f"No candles returned for {market_symbol} {timeframe}"
+                f"No candles: {market_symbol} {timeframe}"
             )
 
         candles = []
@@ -119,7 +115,6 @@ class LBankClient:
             })
 
         candles.sort(key=lambda candle: candle["timestamp"])
-
         return candles
 
 
@@ -136,22 +131,14 @@ def load_config():
         config = json.load(f)
 
     required = [
-        "symbols",
-        "candle_limit",
-        "poll_seconds",
-        "account_balance",
-        "risk_fraction",
-        "max_leverage",
-        "assumed_fee_per_side",
-        "max_stop_pct",
-        "stop_atr_buffer",
+        "symbols", "candle_limit", "poll_seconds",
+        "account_balance", "risk_fraction",
+        "max_leverage", "assumed_fee_per_side",
+        "max_stop_pct", "stop_atr_buffer",
         "volume_multiplier"
     ]
 
-    missing = [
-        key for key in required
-        if key not in config
-    ]
+    missing = [key for key in required if key not in config]
 
     if missing:
         raise ValueError(
@@ -170,10 +157,8 @@ def load_state():
             state = json.loads(
                 STATE_PATH.read_text(encoding="utf-8")
             )
-
             if "last_signal_keys" in state:
                 return state
-
         except (json.JSONDecodeError, OSError):
             log.warning("Could not read state.json")
 
@@ -188,76 +173,66 @@ def save_state(state):
 
 
 def fetch_frame(exchange, symbol, timeframe, limit):
-    candles = exchange.fetch_ohlcv(
-        symbol,
-        timeframe,
-        limit
-    )
+    candles = exchange.fetch_ohlcv(symbol, timeframe, limit)
 
     df = pd.DataFrame(candles)
 
     df["timestamp"] = pd.to_datetime(
-        df["timestamp"],
-        unit="ms",
-        utc=True
+        df["timestamp"], unit="ms", utc=True
     )
 
-    for column in [
-        "open", "high", "low", "close", "volume"
-    ]:
-        df[column] = pd.to_numeric(
-            df[column],
-            errors="coerce"
-        )
+    for column in ["open", "high", "low", "close", "volume"]:
+        df[column] = pd.to_numeric(df[column], errors="coerce")
 
     df = df.dropna().reset_index(drop=True)
 
     # Ignore the currently forming candle.
-    return df.iloc[:-1].reset_index(drop=True)
+    df = df.iloc[:-1].reset_index(drop=True)
+
+    if df.empty:
+        raise ValueError(
+            f"No completed candles for {symbol} {timeframe}"
+        )
+
+    return df
 
 
 def save_signal(signal):
     fields = [
-        "timestamp_utc",
-        "symbol",
-        "side",
-        "entry",
-        "stop_loss",
-        "take_profit_1",
-        "take_profit_2",
-        "risk_usd",
-        "position_notional_usd",
-        "stop_pct",
+        "timestamp_utc", "symbol", "side", "entry",
+        "stop_loss", "take_profit_1", "take_profit_2",
+        "risk_usd", "position_notional_usd", "stop_pct",
         "reason"
     ]
 
     exists = SIGNALS_PATH.exists()
 
     with SIGNALS_PATH.open(
-        "a",
-        newline="",
-        encoding="utf-8"
+        "a", newline="", encoding="utf-8"
     ) as f:
-        writer = csv.DictWriter(
-            f,
-            fieldnames=fields
-        )
+        writer = csv.DictWriter(f, fieldnames=fields)
 
         if not exists:
             writer.writeheader()
 
         writer.writerow({
-            key: signal.get(key, "")
-            for key in fields
+            key: signal.get(key, "") for key in fields
         })
 
 
 def run_once(exchange, config, state):
     for symbol in config["symbols"]:
+        log.info("Checking symbol: %s", symbol)
+
         try:
             frames = {}
 
             for timeframe in TIMEFRAMES:
+                log.info(
+                    "Fetching %s candles for %s",
+                    timeframe, symbol
+                )
+
                 frames[timeframe] = fetch_frame(
                     exchange,
                     symbol,
@@ -265,14 +240,17 @@ def run_once(exchange, config, state):
                     config["candle_limit"]
                 )
 
-            signal = generate_signal(
-                symbol,
-                frames,
-                config
-            )
+                log.info(
+                    "%s %s: received %s completed candles",
+                    symbol,
+                    timeframe,
+                    len(frames[timeframe])
+                )
+
+            signal = generate_signal(symbol, frames, config)
 
             if not signal:
-                log.info("%s: no signal", symbol)
+                log.info("%s: no signal found", symbol)
                 continue
 
             key = (
@@ -281,6 +259,7 @@ def run_once(exchange, config, state):
             )
 
             if state["last_signal_keys"].get(symbol) == key:
+                log.info("%s: signal already reported", symbol)
                 continue
 
             signal["timestamp_utc"] = (
@@ -289,17 +268,13 @@ def run_once(exchange, config, state):
 
             save_signal(signal)
 
-            print("\n========== NEW LBank SIGNAL ==========")
-            print("Symbol:", signal["symbol"])
-            print("Side:", signal["side"])
-            print("Entry:", signal["entry"])
-            print("Stop Loss:", signal["stop_loss"])
-            print("TP1:", signal["take_profit_1"])
-            print("TP2:", signal["take_profit_2"])
-            print("Risk USD:", signal["risk_usd"])
-            print("Position USD:", signal["position_notional_usd"])
-            print("Reason:", signal["reason"])
-            print("======================================\n")
+            log.info("NEW SIGNAL: %s %s", symbol, signal["side"])
+            log.info("Entry: %s", signal["entry"])
+            log.info("Stop Loss: %s", signal["stop_loss"])
+            log.info("TP1: %s", signal["take_profit_1"])
+            log.info("TP2: %s", signal["take_profit_2"])
+            log.info("Risk USD: %s", signal["risk_usd"])
+            log.info("Reason: %s", signal["reason"])
 
             state["last_signal_keys"][symbol] = key
             save_state(state)
@@ -309,6 +284,8 @@ def run_once(exchange, config, state):
 
 
 def main():
+    log.info("Starting one-cycle test")
+
     config = load_config()
     state = load_state()
     exchange = LBankClient()
@@ -321,17 +298,14 @@ def main():
     log.info("LBank connection verified")
     log.info("Symbols: %s", config["symbols"])
 
-    while True:
-        started = time.time()
+    run_once(exchange, config, state)
 
-        run_once(exchange, config, state)
-
-        elapsed = time.time() - started
-
-        time.sleep(
-            max(5, config["poll_seconds"] - elapsed)
-        )
+    log.info("One-cycle test completed successfully")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception:
+        log.exception("Bot startup failed")
+        raise
