@@ -4,10 +4,17 @@ name: Crypto Scalp Signal Bot
 on:
   workflow_dispatch:
 
+  schedule:
+    - cron: "0 */6 * * *"
+
+concurrency:
+  group: crypto-scalp-signal-bot
+  cancel-in-progress: false
+
 jobs:
   run-bot:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 350
 
     defaults:
       run:
