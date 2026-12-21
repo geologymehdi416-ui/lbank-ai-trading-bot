@@ -12,6 +12,7 @@ import requests
 
 from strategy import generate_signal
 
+
 ROOT = Path(__file__).resolve().parent
 CONFIG_PATH = ROOT / "config.json"
 SIGNALS_PATH = ROOT / "signals.csv"
@@ -20,11 +21,13 @@ STATE_PATH = ROOT / "state.json"
 BASE_URL = "https://openapi.lbank.com"
 TIMEFRAMES = ["1m", "5m", "15m"]
 
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)s | %(message)s",
     force=True
 )
+
 log = logging.getLogger("lbank-scalp-bot")
 
 
@@ -46,8 +49,8 @@ class LBankClient:
             headers=headers,
             timeout=20
         )
-        response.raise_for_status()
 
+        response.raise_for_status()
         result = response.json()
 
         if str(result.get("code")) != "200":
@@ -113,7 +116,10 @@ class LBankClient:
                 "volume": float(row.get("qty", 0))
             })
 
-        candles.sort(key=lambda candle: candle["timestamp"])
+        candles.sort(
+            key=lambda candle: candle["timestamp"]
+        )
+
         return candles
 
 
@@ -142,7 +148,10 @@ def load_config():
         "volume_multiplier"
     ]
 
-    missing = [key for key in required if key not in config]
+    missing = [
+        key for key in required
+        if key not in config
+    ]
 
     if missing:
         raise ValueError(
@@ -153,7 +162,8 @@ def load_config():
         raise ValueError("No symbols configured")
 
     config["poll_seconds"] = max(
-        60, int(config["poll_seconds"])
+        60,
+        int(config["poll_seconds"])
     )
 
     return config
@@ -197,7 +207,13 @@ def fetch_frame(exchange, symbol, timeframe, limit):
         utc=True
     )
 
-    for column in ["open", "high", "low", "close", "volume"]:
+    for column in [
+        "open",
+        "high",
+        "low",
+        "close",
+        "volume"
+    ]:
         df[column] = pd.to_numeric(
             df[column],
             errors="coerce"
@@ -253,8 +269,13 @@ def save_signal(signal):
 
 
 def send_telegram(signal):
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
+    token = os.getenv(
+        "TELEGRAM_BOT_TOKEN", ""
+    ).strip()
+
+    chat_id = os.getenv(
+        "TELEGRAM_CHAT_ID", ""
+    ).strip()
 
     if not token or not chat_id:
         log.error("Telegram secrets are missing.")
@@ -274,7 +295,9 @@ def send_telegram(signal):
         "Signal only. No order was placed."
     )
 
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
+    url = (
+        f"https://api.telegram.org/bot{token}/sendMessage"
+    )
 
     try:
         response = requests.post(
@@ -291,7 +314,10 @@ def send_telegram(signal):
         result = response.json()
 
         if not result.get("ok"):
-            log.error("Telegram rejected message: %s", result)
+            log.error(
+                "Telegram rejected message: %s",
+                result
+            )
             return False
 
         log.info("Telegram message sent successfully")
@@ -331,7 +357,10 @@ def run_once(exchange, config, state):
             )
 
             if not signal:
-                log.info("%s: no signal found", symbol)
+                log.info(
+                    "%s: no valid signal in this scan",
+                    symbol
+                )
                 continue
 
             key = (
@@ -339,8 +368,14 @@ def run_once(exchange, config, state):
                 f"{signal['signal_candle_utc']}"
             )
 
-            if state["last_signal_keys"].get(symbol) == key:
-                log.info("%s: signal already reported", symbol)
+            if (
+                state["last_signal_keys"].get(symbol)
+                == key
+            ):
+                log.info(
+                    "%s: signal already reported",
+                    symbol
+                )
                 continue
 
             signal["timestamp_utc"] = (
@@ -357,8 +392,14 @@ def run_once(exchange, config, state):
 
             if sent:
                 save_signal(signal)
+
                 state["last_signal_keys"][symbol] = key
                 save_state(state)
+
+                log.info(
+                    "%s: signal saved successfully",
+                    symbol
+                )
             else:
                 log.error(
                     "%s: Telegram failed; signal will be retried",
@@ -366,7 +407,10 @@ def run_once(exchange, config, state):
                 )
 
         except Exception:
-            log.exception("%s processing error", symbol)
+            log.exception(
+                "%s processing error",
+                symbol
+            )
 
 
 def main():
@@ -383,25 +427,38 @@ def main():
 
     log.info("LBank connection verified")
     log.info("Symbols: %s", config["symbols"])
+
     log.info(
         "Scan interval: %s seconds",
         config["poll_seconds"]
     )
 
+    scan_number = 0
+
     while True:
+        scan_number += 1
         started = time.monotonic()
 
-        log.info("========== NEW SCAN CYCLE ==========")
+        log.info(
+            "========== SCAN CYCLE %s STARTED ==========",
+            scan_number
+        )
+
         run_once(exchange, config, state)
 
         elapsed = time.monotonic() - started
+
         wait_time = max(
             1,
             config["poll_seconds"] - elapsed
         )
 
         log.info(
-            "Scan completed. Next scan in %.1f seconds",
+            "SCAN CYCLE %s COMPLETED | "
+            "Duration: %.1f seconds | "
+            "Next scan in: %.1f seconds",
+            scan_number,
+            elapsed,
             wait_time
         )
 
@@ -411,8 +468,10 @@ def main():
 if __name__ == "__main__":
     try:
         main()
+
     except KeyboardInterrupt:
         log.info("Bot stopped manually")
+
     except Exception:
         log.exception("Bot startup failed")
         raise
