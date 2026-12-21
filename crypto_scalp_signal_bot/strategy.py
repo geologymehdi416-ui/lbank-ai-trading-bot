@@ -1,13 +1,14 @@
 
-import pandas as pd
+import logging
+
 import numpy as np
+import pandas as pd
+
+log = logging.getLogger("lbank-scalp-bot")
 
 
 def ema(series, period):
-    return series.ewm(
-        span=period,
-        adjust=False
-    ).mean()
+    return series.ewm(span=period, adjust=False).mean()
 
 
 def rsi(series, period=14):
@@ -54,9 +55,7 @@ def vwap(df):
     cumulative_pv = pv.groupby(day).cumsum()
     cumulative_volume = df["volume"].groupby(day).cumsum()
 
-    return cumulative_pv / cumulative_volume.replace(
-        0, np.nan
-    )
+    return cumulative_pv / cumulative_volume.replace(0, np.nan)
 
 
 def indicators(df):
@@ -77,6 +76,10 @@ def generate_signal(symbol, frames, config):
     trigger = frames["1m"].copy()
 
     if min(len(trend), len(setup), len(trigger)) < 60:
+        log.warning(
+            "%s DIAGNOSTIC: insufficient candle history",
+            symbol
+        )
         return None
 
     t = trend.iloc[-1]
@@ -91,6 +94,10 @@ def generate_signal(symbol, frames, config):
         or pd.isna(s["ema20"])
         or pd.isna(s["rsi"])
     ):
+        log.warning(
+            "%s DIAGNOSTIC: indicator data missing",
+            symbol
+        )
         return None
 
     bullish = (
@@ -130,12 +137,35 @@ def generate_signal(symbol, frames, config):
         config["volume_multiplier"] * avg_volume
     )
 
+    long_breakout = c["close"] > prior_high
+    short_breakout = c["close"] < prior_low
+
+    log.info(
+        "%s DIAGNOSTIC | "
+        "bullish=%s bearish=%s | "
+        "long_pullback=%s short_pullback=%s | "
+        "long_breakout=%s short_breakout=%s | "
+        "volume_ok=%s | RSI=%.2f | "
+        "volume=%.4f avg_volume=%.4f",
+        symbol,
+        bullish,
+        bearish,
+        long_pullback,
+        short_pullback,
+        long_breakout,
+        short_breakout,
+        volume_ok,
+        float(s["rsi"]),
+        float(c["volume"]),
+        float(avg_volume) if pd.notna(avg_volume) else 0
+    )
+
     side = None
 
     if (
         bullish
         and long_pullback
-        and c["close"] > prior_high
+        and long_breakout
         and volume_ok
     ):
         side = "LONG"
@@ -143,12 +173,16 @@ def generate_signal(symbol, frames, config):
     elif (
         bearish
         and short_pullback
-        and c["close"] < prior_low
+        and short_breakout
         and volume_ok
     ):
         side = "SHORT"
 
     if side is None:
+        log.info(
+            "%s DIAGNOSTIC: no complete entry setup",
+            symbol
+        )
         return None
 
     entry = float(c["close"])
@@ -166,18 +200,21 @@ def generate_signal(symbol, frames, config):
         distance = stop - entry
 
     if distance <= 0:
+        log.warning("%s DIAGNOSTIC: invalid stop distance", symbol)
         return None
 
     stop_pct = distance / entry
 
     if stop_pct > config["max_stop_pct"]:
+        log.info(
+            "%s DIAGNOSTIC: stop distance rejected (%.3f%%)",
+            symbol,
+            stop_pct * 100
+        )
         return None
 
-    # Use the same account balance key as config.json.
     balance = config["account_balance"]
-
     risk = balance * config["risk_fraction"]
-
     fee = 2 * config["assumed_fee_per_side"]
 
     notional = risk / (stop_pct + fee)
@@ -193,6 +230,8 @@ def generate_signal(symbol, frames, config):
     else:
         tp1 = entry - 2 * distance
         tp2 = entry - 3 * distance
+
+    log.info("%s DIAGNOSTIC: valid %s signal created", symbol, side)
 
     return {
         "symbol": symbol,
