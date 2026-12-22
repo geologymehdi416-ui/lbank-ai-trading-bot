@@ -1,13 +1,103 @@
 {
-  "updated_at": 1797938981,
+  "updated_at": 1797966954,
   "symbols": {
     "BTC_USDT": {
       "symbol": "BTC_USDT",
-      "price": 45536.39,
+      "price": 45202.11,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "UP",
+        "1h": "RANGE",
+        "15m": "UP"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "risk_pct": null,
+      "tp1": null,
+      "tp2": null,
+      "tp3": null,
+      "rr1": null,
+      "rr2": null,
+      "rr3": null,
+      "tp_labels": null,
+      "status": null,
+      "counter": false,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "lit_tag": null,
+      "sniper_score": 0.0,
+      "analysis_fa": "روند 4H:صعودی / 1H:رنج / 15m:صعودی | مومنتوم +1.88 | ناحیه موج: دیسکانت (پایین) (43%). شواهد: لانگ: MSS(5m) ; شورت: Sweep BSL(15m)+MSS(15m). دلیل رد: لانگ — ورود/حد ضرر ساختاری با ریسک 0.45 تا 2.2% پیدا نشد؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1797966862
+    },
+    "ETH_USDT": {
+      "symbol": "ETH_USDT",
+      "price": 1472.04,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "DOWN",
+        "1h": "DOWN",
+        "15m": "DOWN"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "risk_pct": null,
+      "tp1": null,
+      "tp2": null,
+      "tp3": null,
+      "rr1": null,
+      "rr2": null,
+      "rr3": null,
+      "tp_labels": null,
+      "status": null,
+      "counter": false,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "lit_tag": null,
+      "sniper_score": 0.0,
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:نزولی | مومنتوم +6.21 | ناحیه موج: پریمیوم (بالا) (54%). شواهد: لانگ: Sweep SSL+EQ(15m)+MSS(5m) ; شورت: Sweep BSL+EQ(15m)+MSS(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1797966871
+    },
+    "SOL_USDT": {
+      "symbol": "SOL_USDT",
+      "price": 57.39,
+      "source": "اسکنر پایه (LBank)",
+      "trends": {
+        "4h": "UP",
+        "1h": "UP",
+        "15m": "UP"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "risk_pct": null,
+      "tp1": null,
+      "tp2": null,
+      "tp3": null,
+      "rr1": null,
+      "rr2": null,
+      "rr3": null,
+      "tp_labels": null,
+      "status": null,
+      "counter": false,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "lit_tag": null,
+      "sniper_score": 0.0,
+      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:صعودی | مومنتوم +3.39 | ناحیه موج: دیسکانت (پایین) (28%). شواهد: لانگ: MSS(5m) ; شورت: Sweep BSL(15m)+MSS(15m). دلیل رد: لانگ — ورود/حد ضرر ساختاری با ریسک 0.45 تا 2.2% پیدا نشد؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1797966881
+    },
+    "LTC_USDT": {
+      "symbol": "LTC_USDT",
+      "price": 41.6,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "RANGE",
-        "1h": "UP",
+        "1h": "DOWN",
         "15m": "RANGE"
       },
       "has_setup": false,
@@ -28,132 +118,46 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:رنج / 1H:صعودی / 15m:رنج | مومنتوم +0.52 | ناحیه موج: دیسکانت (پایین) (24%). شواهد: لانگ: Sweep SSL+EQ(15m) ; شورت: Sweep BSL(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1797938819
-    },
-    "ETH_USDT": {
-      "symbol": "ETH_USDT",
-      "price": 1475.07,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "DOWN",
-        "1h": "UP",
-        "15m": "UP"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "risk_pct": null,
-      "tp1": null,
-      "tp2": null,
-      "tp3": null,
-      "rr1": null,
-      "rr2": null,
-      "rr3": null,
-      "tp_labels": null,
-      "status": null,
-      "counter": false,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "lit_tag": null,
-      "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:نزولی / 1H:صعودی / 15m:صعودی | مومنتوم +2.26 | ناحیه موج: پریمیوم (بالا) (51%). شواهد: لانگ: Sweep SSL+EQ(15m) ; شورت: Sweep BSL+EQ(15m). دلیل رد: لانگ — کندل صعودی تایید روی 5m/15m بسته نشده؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1797938829
-    },
-    "SOL_USDT": {
-      "symbol": "SOL_USDT",
-      "price": 57.71,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "DOWN",
-        "1h": "DOWN",
-        "15m": "UP"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "risk_pct": null,
-      "tp1": null,
-      "tp2": null,
-      "tp3": null,
-      "rr1": null,
-      "rr2": null,
-      "rr3": null,
-      "tp_labels": null,
-      "status": null,
-      "counter": false,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "lit_tag": null,
-      "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:صعودی | مومنتوم +3.87 | ناحیه موج: دیسکانت (پایین) (30%). شواهد: لانگ: Sweep SSL+EQ(15m)+MSS(15m) ; شورت: Sweep BSL(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1797938838
-    },
-    "LTC_USDT": {
-      "symbol": "LTC_USDT",
-      "price": 42.35,
-      "source": "اسکنر پایه (LBank)",
-      "trends": {
-        "4h": "DOWN",
-        "1h": "UP",
-        "15m": "UP"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "risk_pct": null,
-      "tp1": null,
-      "tp2": null,
-      "tp3": null,
-      "rr1": null,
-      "rr2": null,
-      "rr3": null,
-      "tp_labels": null,
-      "status": null,
-      "counter": false,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "lit_tag": null,
-      "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:نزولی / 1H:صعودی / 15m:صعودی | مومنتوم +7.31 | ناحیه موج: پریمیوم (بالا) (84%). شواهد: لانگ: Sweep SSL(15m)+MSS(15m) ; شورت: Sweep BSL+EQ(15m). دلیل رد: لانگ — ورود/حد ضرر ساختاری با ریسک 0.45 تا 2.2% پیدا نشد؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1797938844
+      "analysis_fa": "روند 4H:رنج / 1H:نزولی / 15m:رنج | مومنتوم +1.99 | ناحیه موج: پریمیوم (بالا) (79%). شواهد: لانگ: Sweep SSL+EQ(15m)+MSS(5m) ; شورت: MSS(15m). دلیل رد: لانگ — ورود/حد ضرر ساختاری با ریسک 0.45 تا 2.2% پیدا نشد؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1797966888
     },
     "HYPE_USDT": {
       "symbol": "HYPE_USDT",
-      "price": 66.05,
+      "price": 64.68,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
-        "1h": "UP",
-        "15m": "UP"
+        "1h": "DOWN",
+        "15m": "RANGE"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "risk_pct": null,
-      "tp1": null,
-      "tp2": null,
-      "tp3": null,
-      "rr1": null,
-      "rr2": null,
-      "rr3": null,
-      "tp_labels": null,
-      "status": null,
+      "has_setup": true,
+      "side": "SHORT",
+      "entry": 65.1475,
+      "sl": 66.015753,
+      "risk_pct": 1.3327,
+      "tp1": 63.51,
+      "tp2": 62.61,
+      "tp3": 61.94,
+      "rr1": 1.65,
+      "rr2": 2.6,
+      "rr3": 3.31,
+      "tp_labels": [
+        "SSL 15m",
+        "SSL 1H",
+        "SSL 4H"
+      ],
+      "status": "منتظر بازگشت قیمت به زون عرضه OB+FVG (5m) (65.1475 | +0.72%) و رد شدن با کندل نزولی بمانید.",
       "counter": false,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "lit_tag": null,
-      "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:نزولی / 1H:صعودی / 15m:صعودی | مومنتوم +5.39 | ناحیه موج: پریمیوم (بالا) (83%). شواهد: لانگ: Sweep SSL(15m)+MSS(15m) ; شورت: Sweep BSL(15m). دلیل رد: لانگ — ورود/حد ضرر ساختاری با ریسک 0.45 تا 2.2% پیدا نشد؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1797938893
+      "sweep_pool": "BSL+EQ",
+      "sweep_tf": "5m",
+      "lit_tag": "LIT-Short (15m)",
+      "sniper_score": 13.42,
+      "analysis_fa": "جهت شورت با امتیاز 13.4 | روند 4H:نزولی، 1H:نزولی، 15m:رنج | مومنتوم -3.62 | شواهد: سوئیپ BSL+EQ در 5m، LIT در 15m روی 65.7600، زون OB+FVG (5m). موقعیت موج: پریمیوم (بالا) (73%). ورود بر اساس زون عرضه OB+FVG (5m): 65.1475، SL: 66.0158، TP1=63.5100 [SSL 15m] (RR 1.65)، TP2=62.6100 [SSL 1H] (RR 2.60)، TP3=61.9400 [SSL 4H] (RR 3.31). ابطال با کلوز 15m فراتر از SL.",
+      "last_seen_ts": 1797966898
     },
     "XAUT_USDT": {
       "symbol": "XAUT_USDT",
-      "price": 3580.6,
+      "price": 3581.8,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
@@ -178,12 +182,12 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:نزولی | مومنتوم +2.81 | ناحیه موج: دیسکانت (پایین) (6%). شواهد: لانگ: Sweep SSL+EQ(15m)+MSS(5m) ; شورت: Sweep BSL(15m)+MSS(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1797938909
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:نزولی | مومنتوم +3.97 | ناحیه موج: دیسکانت (پایین) (0%). شواهد: لانگ: MSS(5m) ; شورت: Sweep BSL(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1797966907
     },
     "PAXG_USDT": {
       "symbol": "PAXG_USDT",
-      "price": 3575.0,
+      "price": 3577.62,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
@@ -208,17 +212,17 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:نزولی | مومنتوم +2.00 | ناحیه موج: دیسکانت (پایین) (0%). شواهد: لانگ: Sweep SSL+EQ(15m)+MSS(5m) ; شورت: Sweep BSL+EQ(15m)+MSS(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1797938927
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:نزولی | مومنتوم +4.91 | ناحیه موج: دیسکانت (پایین) (0%). شواهد: لانگ: Sweep SSL+EQ(5m)+MSS(5m) ; شورت: Sweep BSL(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1797966922
     },
     "ZEC_USDT": {
       "symbol": "ZEC_USDT",
-      "price": 615.56,
+      "price": 599.2,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
         "1h": "DOWN",
-        "15m": "UP"
+        "15m": "DOWN"
       },
       "has_setup": false,
       "side": null,
@@ -238,17 +242,17 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:صعودی | مومنتوم +3.71 | ناحیه موج: دیسکانت (پایین) (5%). شواهد: لانگ: MSS(15m) ; شورت: Sweep BSL+EQ(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1797938942
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:نزولی | مومنتوم +5.17 | ناحیه موج: دیسکانت (پایین) (1%). شواهد: لانگ: Sweep SSL+EQ(15m) ; شورت: MSS(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1797966942
     },
     "AGT_USDT": {
       "symbol": "AGT_USDT",
-      "price": 0.03296,
+      "price": 0.031217,
       "source": "اسکنر پایه (LBank)",
       "trends": {
         "4h": "DOWN",
         "1h": "DOWN",
-        "15m": "UP"
+        "15m": "DOWN"
       },
       "has_setup": false,
       "side": null,
@@ -268,12 +272,32 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:صعودی | مومنتوم +11.45 | ناحیه موج: پریمیوم (بالا) (51%). شواهد: لانگ: Sweep SSL+EQ(15m)+MSS(5m) ; شورت: Sweep BSL(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1797938981
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:نزولی | مومنتوم +14.40 | ناحیه موج: دیسکانت (پایین) (44%). شواهد: لانگ: MSS(5m) ; شورت: Sweep BSL(15m)+MSS(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1797966954
     }
   },
   "journal": {
-    "open": [],
+    "open": [
+      {
+        "id": "HYPE_USDT-1797966898",
+        "symbol": "HYPE_USDT",
+        "side": "SHORT",
+        "entry": 65.1475,
+        "sl": 66.015753,
+        "tp1": 63.51,
+        "tp2": 62.61,
+        "tp3": 61.94,
+        "rr1": 1.65,
+        "rr2": 2.6,
+        "rr3": 3.31,
+        "be_r": -0.08260480484614854,
+        "created_ts": 1797966898,
+        "last_eval_ts": 1797966897,
+        "status": "pending",
+        "stage": 0,
+        "realized": 0.0
+      }
+    ],
     "closed": [
       {
         "id": "ETH_USDT-1797404299",
