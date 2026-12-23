@@ -1,26 +1,24 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-signal_scanner.py (v11 - LIT + MSS + Fib OTE disciplined trader)
-----------------------------------------------------------------
-Analysis-only crypto futures signal scanner (NO order execution).
-Combines multi-timeframe structure (5m/15m/1H/4H), LIT (Inducement + Sweep),
-MSS displacement, S/R levels, Market Phase, and Fibonacci OTE (0.618-0.705).
+LBank AI Signal Scanner
+Version: 13.4 (Full Diagnostics + Backward Compatibility)
+
+Analysis only. No order execution.
 """
+
 from __future__ import annotations
 
 import argparse
-import html
 import json
 import logging
 import math
 import os
-import re
-import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
+
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
@@ -31,145 +29,168 @@ from pro_trader_engine import (
     detect_market_phase,
 )
 
+# ============================================================
+# LOGGING
+# ============================================================
+
 log = logging.getLogger("signal_scanner")
 
+
+def configure_logging(verbose: bool = False) -> None:
+    level = logging.DEBUG if verbose else logging.INFO
+    root = logging.getLogger()
+    if not root.handlers:
+        logging.basicConfig(
+            level=level,
+            format="%(asctime)s | %(levelname)s | %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+    root.setLevel(level)
+    log.setLevel(level)
+
+
+# ============================================================
+# CONFIGURATION
+# ============================================================
+
 LBANK_BASE = os.getenv("LBANK_BASE_URL", "https://api.lbkex.com").rstrip("/")
-DEFAULT_SYMBOLS = (
+
+DEFAULT_SYMBOLS_LIST = (
     "BTC_USDT,ETH_USDT,SOL_USDT,BNB_USDT,XRP_USDT,"
     "DOGE_USDT,ADA_USDT,AVAX_USDT,LINK_USDT,"
     "DOT_USDT,LTC_USDT,ATOM_USDT,NEAR_USDT,BCH_USDT,"
-    "TRX_USDT,HBAR_USDT,ICP_USDT,FIL_USDT,ETC_USDT,XLM_USDT,ALGO_USDT"
+    "TRX_USDT,HBAR_USDT,ICP_USDT,FIL_USDT,ETC_USDT,XLM_USDT"
 )
 
 
-def _env_float(name: str, default: float) -> float:
+def env_float(name: str, default: float) -> float:
     try:
-        return float(os.getenv(name, str(default)))
+        value = float(os.getenv(name, str(default)))
+        return value if math.isfinite(value) else default
     except (TypeError, ValueError):
         return default
 
 
-RISK_PCT = _env_float("RISK_PCT", 0.5)
-TARGET_LEVERAGE = _env_float("TARGET_LEVERAGE", _env_float("DEFAULT_LEVERAGE", 5.0))
-MAX_LEVERAGE = _env_float("MAX_LEVERAGE", 10.0)
-REQUEST_INTERVAL = _env_float("REQUEST_INTERVAL", 0.18)
+def env_int(name: str, default: int) -> int:
+    try:
+        return int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
 
-# Schedule & Telegram delivery
-SEND_EVERY_HOURS = _env_float("SEND_EVERY_HOURS", 2.0)
-SEND_TOLERANCE_SEC = _env_float("SEND_TOLERANCE_SEC", 30.0)
-MIN_SEND_INTERVAL_SEC = _env_float(
-    "MIN_SEND_INTERVAL_SEC", max(0.0, SEND_EVERY_HOURS * 3600.0 - SEND_TOLERANCE_SEC)
-)
+
+RISK_PCT = env_float("RISK_PCT", 0.5)
+TARGET_LEVERAGE = env_float("TARGET_LEVERAGE", 5.0)
+MAX_LEVERAGE = env_float("MAX_LEVERAGE", 10.0)
+
+REQUEST_INTERVAL = env_float("REQUEST_INTERVAL", 0.20)
+
+FEE_PCT = env_float("FEE_PCT", 0.06)
+SLIPPAGE_PCT = env_float("SLIPPAGE_PCT", 0.03)
+
+MAX_ENTRY_DIST_PCT = env_float("MAX_ENTRY_DIST_PCT", 1.35)
+MAX_STOP_PCT = env_float("MAX_STOP_PCT", 2.2)
+MIN_STOP_PCT = env_float("MIN_STOP_PCT", 0.45)
+
+MIN_SCORE = env_float("MIN_SCORE", 70.0)
+MIN_RR1_NET = env_float("MIN_RR1_NET", 1.65)
+
+MIN_CANDLES = env_int("MIN_CANDLES", 80)
+MAX_SETUPS_IN_REPORT = env_int("MAX_SETUPS_IN_REPORT", 5)
+
+SEND_EVERY_HOURS = env_float("SEND_EVERY_HOURS", 2.0)
 SEND_STATE_FILE = os.getenv("SEND_STATE_FILE", ".last_send_state.json")
 
-ALLOW_DIRECT_TELEGRAM = os.getenv("TELEGRAM_SEND_FROM_SCANNER", "1").strip().lower() in (
-    "1", "true", "yes",
-)
+CAPITAL_USDT = env_float("ACCOUNT_EQUITY_USDT", 1000.0)
 
-MAX_ENTRY_DIST_PCT = _env_float("MAX_ENTRY_DIST_PCT", 1.35)
-MAX_STOP_PCT = _env_float("MAX_STOP_PCT", 2.2)
-MIN_STOP_PCT = _env_float("MIN_STOP_PCT", 0.45)
-MIN_CANDLES = 80
-MIN_AVG_VOL_15M = _env_float("MIN_AVG_VOL_15M", 0.0)
-MIN_SCORE = _env_float("MIN_SCORE", 70.0)
-MIN_MOMENTUM_ABS = _env_float("MIN_MOMENTUM_ABS", 0.85)
+MSS_MAX_DELAY = env_int("MSS_MAX_DELAY", 8)
+MSS_MIN_BODY = env_float("MSS_MIN_BODY", 0.70)
 
-FEE_PCT = _env_float("FEE_PCT", 0.06)
-MIN_RR1_NET = _env_float("MIN_RR1_NET", 1.65)
-MAX_TP_RR = _env_float("MAX_TP_RR", 12.0)
-MSS_MAX_DELAY = 8
-MSS_MIN_BODY = 0.70
-ACTIVE_SWING_BARS = int(_env_float("ACTIVE_SWING_BARS", 120))
-MAX_SETUPS_IN_REPORT = int(_env_float("MAX_SETUPS_IN_REPORT", 3))
+FVG_MIN_ATR = env_float("FVG_MIN_ATR", 0.14)
+FVG_MAX_AGE = env_int("FVG_MAX_AGE", 35)
 
-CAPITAL_USDT = _env_float("ACCOUNT_EQUITY_USDT", 1000.0)
 NEWS_PAUSE = os.getenv("NEWS_PAUSE", "").strip().lower() in ("1", "true", "yes")
-FUNDAMENTAL_WATCH_SYMBOLS: Set[str] = {
-    s.strip().upper()
-    for s in os.getenv("FUNDAMENTAL_WATCH_SYMBOLS", "").split(",")
-    if s.strip()
-}
 
-TF_MAP: Dict[str, Tuple[str, int]] = {
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
+TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
+
+REPORT_FILE = os.getenv("REPORT_FILE", "signal_report.txt")
+SCAN_SYMBOLS_ENV = os.getenv("SCAN_SYMBOLS", "")
+MAX_TELEGRAM_LENGTH = 3800
+
+TF_MAP = {
     "5m": ("minute5", 300),
     "15m": ("minute15", 900),
     "1h": ("hour1", 3600),
     "4h": ("hour4", 14400),
 }
 
-TREND_FA = {"UP": "صعودی", "DOWN": "نزولی", "RANGE": "رنج"}
-TREND_ARROW = {"UP": "↑", "DOWN": "↓", "RANGE": "↔"}
+TREND_FA = {
+    "BULLISH": "صعودی",
+    "UP": "صعودی",
+    "BEARISH": "نزولی",
+    "DOWN": "نزولی",
+    "NEUTRAL": "خنثی",
+    "RANGE": "رنج",
+    "UNKNOWN": "نامشخص",
+}
 
+# ============================================================
+# HELPERS
+# ============================================================
 
-def _finite(val: Any) -> bool:
+def finite(value: Any) -> bool:
     try:
-        return math.isfinite(float(val))
-    except (TypeError, ValueError):
+        return math.isfinite(float(value))
+    except (TypeError, ValueError, OverflowError):
         return False
 
 
-def _clamp(x: float, lo: float = 0.0, hi: float = 20.0) -> float:
-    return max(lo, min(hi, x))
+def clamp(value: float, low: float, high: float) -> float:
+    return max(low, min(high, value))
 
 
-class ScanError(Exception):
-    """Recoverable error for a single symbol / request."""
-
-
-_last_req = 0.0
-
-
-def _throttle() -> None:
-    global _last_req
-    wait = REQUEST_INTERVAL - (time.monotonic() - _last_req)
-    if wait > 0:
-        time.sleep(wait)
-    _last_req = time.monotonic()
-
-
-def http_json(
-    url: str,
-    params: Optional[Dict[str, Any]] = None,
-    body: Optional[Dict[str, Any]] = None,
-    retries: int = 3,
-    timeout: float = 8.0,
-) -> Any:
-    if params:
-        url = url + "?" + urllib.parse.urlencode(params)
-    data = None
-    headers = {"User-Agent": "signal-scanner-lit-ote/11.0", "Accept": "application/json"}
-    if body is not None:
-        data = json.dumps(body).encode("utf-8")
-        headers["Content-Type"] = "application/json"
-    last_err = "unknown"
-    for attempt in range(1, retries + 1):
-        _throttle()
-        try:
-            req = urllib.request.Request(url, data=data, headers=headers)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                raw = resp.read().decode("utf-8", "replace")
-            return json.loads(raw)
-        except urllib.error.HTTPError as e:
-            last_err = "HTTP %s" % e.code
-            if e.code == 429 or e.code >= 500:
-                time.sleep(min(float(1.5 * attempt), 6.0))
-                continue
-            raise ScanError(last_err)
-        except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
-            last_err = "network: %s" % (getattr(e, "reason", None) or e)
-            time.sleep(min(1.5 * attempt, 5.0))
-        except (json.JSONDecodeError, ValueError):
-            last_err = "invalid JSON"
-            time.sleep(min(1.5 * attempt, 5.0))
-    raise ScanError("request failed (%s)" % last_err)
+def safe_float(value: Any, default: float = 0.0) -> float:
+    try:
+        result = float(value)
+        return result if math.isfinite(result) else default
+    except (TypeError, ValueError, OverflowError):
+        return default
 
 
 def normalize_symbol(raw: str) -> str:
-    s = raw.strip().upper().replace("-", "_").replace("/", "_")
-    if "_" not in s and s.endswith("USDT") and len(s) > 4:
-        s = s[:-4] + "_USDT"
-    return s
+    symbol = str(raw).strip().upper().replace("-", "_").replace("/", "_")
+    if "_" not in symbol and symbol.endswith("USDT"):
+        symbol = symbol[:-4] + "_USDT"
+    return symbol
 
+
+def fmt_price(value: float) -> str:
+    value = safe_float(value)
+    if value <= 0:
+        return "N/A"
+    if value >= 1000:
+        return f"{value:,.2f}"
+    if value >= 1:
+        return f"{value:.5f}".rstrip("0").rstrip(".")
+    return f"{value:.8f}".rstrip("0").rstrip(".")
+
+
+def local_now() -> str:
+    offset = env_float("TZ_OFFSET_HOURS", 3.5)
+    dt = datetime.now(timezone.utc) + timedelta(hours=offset)
+    return dt.strftime("%Y-%m-%d %H:%M")
+
+
+def _trend_label(frame: Dict[str, Any]) -> str:
+    raw = frame.get("trend")
+    if isinstance(raw, dict):
+        return str(raw.get("trend", "NEUTRAL")).upper()
+    return str(raw or "NEUTRAL").upper()
+
+
+# ============================================================
+# CANDLE DATA
+# ============================================================
 
 class Candles:
     def __init__(self, rows: List[Tuple[float, float, float, float, float, float]]):
@@ -184,1604 +205,1256 @@ class Candles:
         return len(self.c)
 
 
+# ============================================================
+# HTTP CLIENT
+# ============================================================
+
+_last_request = 0.0
+
+
+def throttle() -> None:
+    global _last_request
+    wait = REQUEST_INTERVAL - (time.monotonic() - _last_request)
+    if wait > 0:
+        time.sleep(wait)
+    _last_request = time.monotonic()
+
+
+class ScanError(Exception):
+    """Recoverable scanner error."""
+
+
+def http_json(
+    url: str,
+    params: Optional[Dict[str, Any]] = None,
+    retries: int = 3,
+    timeout: float = 8.0,
+) -> Any:
+    if params:
+        url += "?" + urllib.parse.urlencode(params)
+
+    headers = {
+        "User-Agent": "LBank-AI-Scanner/13.4",
+        "Accept": "application/json",
+    }
+    last_error = "unknown"
+
+    for attempt in range(1, retries + 1):
+        throttle()
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8", "replace")
+            return json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            last_error = f"HTTP {exc.code}"
+            if exc.code == 429 or exc.code >= 500:
+                time.sleep(min(attempt * 1.5, 6))
+                continue
+            raise ScanError(last_error)
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            ConnectionError,
+            OSError,
+            json.JSONDecodeError,
+            ValueError,
+        ) as exc:
+            last_error = str(exc)
+            time.sleep(min(attempt * 1.5, 5))
+
+    raise ScanError(f"Request failed: {last_error}")
+
+
+# ============================================================
+# MARKET DATA FETCHERS
+# ============================================================
+
 def fetch_klines(symbol: str, tf: str, size: int = 160) -> Candles:
-    typ, sec = TF_MAP[tf]
+    if tf not in TF_MAP:
+        raise ScanError(f"Unsupported timeframe: {tf}")
+
+    typ, seconds = TF_MAP[tf]
     now = int(time.time())
-    start = now - size * sec
-    data = http_json(
+    start = now - size * seconds
+
+    payload = http_json(
         LBANK_BASE + "/v2/kline.do",
         {"symbol": symbol.lower(), "size": size, "type": typ, "time": start},
     )
-    if not isinstance(data, dict) or str(data.get("result", "")).lower() != "true":
-        raise ScanError("kline %s %s: bad response" % (symbol, tf))
-    rows_raw = data.get("data")
-    if not isinstance(rows_raw, list):
-        raise ScanError("kline %s %s: no data" % (symbol, tf))
+
+    if not isinstance(payload, dict) or str(payload.get("result", "")).lower() != "true":
+        raise ScanError("LBank rejected kline request")
+
+    raw = payload.get("data")
+    if not isinstance(raw, list):
+        raise ScanError("Kline data missing")
+
     parsed: Dict[int, Tuple[float, float, float, float, float, float]] = {}
-    for r in rows_raw:
+    for row in raw:
         try:
-            ts = int(float(r[0]))
-            if ts > 10 ** 11:
+            ts = int(float(row[0]))
+            if ts > 10**11:
                 ts //= 1000
-            o, h, l, c, v = (float(x) for x in r[1:6])
-        except (ValueError, TypeError, IndexError):
+            o, h, low, c, volume = map(float, row[1:6])
+        except (TypeError, ValueError, IndexError):
             continue
-        if min(o, h, l, c) <= 0 or h < l or v < 0:
+
+        if not all(math.isfinite(x) for x in (o, h, low, c, volume)):
             continue
-        parsed[ts] = (ts, o, h, l, c, v)
+        if min(o, h, low, c) <= 0 or volume < 0 or h < max(o, c, low) or low > min(o, c, h):
+            continue
+        parsed[ts] = (ts, o, h, low, c, volume)
+
     rows = [parsed[k] for k in sorted(parsed)]
-    if rows and rows[-1][0] + sec > time.time():
+    if rows and rows[-1][0] + seconds > time.time():
         rows.pop()
+
     if len(rows) < MIN_CANDLES:
-        raise ScanError("kline %s %s: only %d candles" % (symbol, tf, len(rows)))
+        raise ScanError(f"{symbol} {tf}: only {len(rows)} closed candles")
+
     return Candles(rows)
 
 
 def fetch_price(symbol: str) -> Optional[float]:
     try:
-        data = http_json(LBANK_BASE + "/v2/ticker/24hr.do", {"symbol": symbol.lower()}, retries=2, timeout=6.0)
-        items = data.get("data") if isinstance(data, dict) else None
-        if isinstance(items, list) and items:
-            tk = items[0].get("ticker", {})
-            p = float(tk.get("latest"))
-            if p > 0:
-                return p
-    except (ScanError, TypeError, ValueError, AttributeError):
-        pass
-    return None
+        payload = http_json(
+            LBANK_BASE + "/v2/ticker/24hr.do",
+            {"symbol": symbol.lower()},
+            retries=2,
+            timeout=6,
+        )
+        items = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(items, list) or not items:
+            return None
+        ticker = items[0].get("ticker", {})
+        price = safe_float(ticker.get("latest"))
+        return price if price > 0 else None
+    except Exception as exc:
+        log.warning("Price fetch failed %s: %s", symbol, exc)
+        return None
 
 
 def fetch_book_ratio(symbol: str, price: float) -> Optional[float]:
+    if price <= 0:
+        return None
     try:
-        data = http_json(
+        payload = http_json(
             LBANK_BASE + "/v2/depth.do",
             {"symbol": symbol.lower(), "size": 60, "merge": 0},
             retries=2,
-            timeout=6.0,
+            timeout=6,
         )
-        d = data.get("data") if isinstance(data, dict) else None
-        if not isinstance(d, dict):
+        data = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(data, dict):
             return None
-        lo, hi = price * 0.99, price * 1.01
-        bid_v = sum(float(p) * float(q) for p, q in d.get("bids", []) if float(p) >= lo)
-        ask_v = sum(float(p) * float(q) for p, q in d.get("asks", []) if float(p) <= hi)
-        if bid_v <= 0 or ask_v <= 0:
+
+        lower, upper = price * 0.99, price * 1.01
+        bids = data.get("bids", [])
+        asks = data.get("asks", [])
+        bid_val = sum(safe_float(p) * safe_float(q) for p, q in bids if safe_float(p) >= lower)
+        ask_val = sum(safe_float(p) * safe_float(q) for p, q in asks if safe_float(p) <= upper)
+        if bid_val <= 0 or ask_val <= 0:
             return None
-        return bid_v / ask_v
-    except (ScanError, TypeError, ValueError, AttributeError, IndexError, KeyError):
+        return bid_val / ask_val
+    except Exception as exc:
+        log.warning("Order book unavailable: %s", exc)
         return None
 
 
-def fetch_pairs() -> Optional[set]:
+def fetch_pairs() -> Optional[Set[str]]:
     try:
-        data = http_json(LBANK_BASE + "/v2/currencyPairs.do", retries=2, timeout=6.0)
-    except ScanError:
+        payload = http_json(LBANK_BASE + "/v2/currencyPairs.do", retries=2, timeout=6)
+        items = payload.get("data") if isinstance(payload, dict) else payload
+        if not isinstance(items, list):
+            return None
+        pairs = {str(x).lower() for x in items if isinstance(x, str)}
+        return pairs if "btc_usdt" in pairs else None
+    except Exception as exc:
+        log.warning("Pair list unavailable: %s", exc)
         return None
-    items = data.get("data") if isinstance(data, dict) else data
-    if not isinstance(items, list):
-        return None
-    pairs = {str(x).lower() for x in items if isinstance(x, str)}
-    return pairs if "btc_usdt" in pairs else None
 
 
-def atr(h: List[float], l: List[float], c: List[float], n: int = 14) -> List[float]:
-    trs = [h[0] - l[0]]
-    for i in range(1, len(c)):
-        trs.append(max(h[i] - l[i], abs(h[i] - c[i - 1]), abs(l[i] - c[i - 1])))
-    out: List[float] = []
-    a = 0.0
-    for i, tr in enumerate(trs):
-        if i < n - 1:
-            out.append(sum(trs[:i + 1]) / (i + 1))
-        elif i == n - 1:
-            a = sum(trs[:n]) / n
-            out.append(a)
-        else:
-            a = (a * (n - 1) + tr) / n
-            out.append(a)
+# ============================================================
+# INDICATORS & STRUCTURE
+# ============================================================
+
+def calculate_atr(candles: Candles, period: int = 14) -> float:
+    n = len(candles)
+    if n < period + 2:
+        return 0.0
+    tr_values = [
+        max(
+            candles.h[i] - candles.l[i],
+            abs(candles.h[i] - candles.c[i - 1]),
+            abs(candles.l[i] - candles.c[i - 1]),
+        )
+        for i in range(1, n)
+    ]
+    tr_values = [x for x in tr_values if math.isfinite(x) and x > 0]
+    if len(tr_values) < period:
+        return 0.0
+    atr = sum(tr_values[:period]) / period
+    for v in tr_values[period:]:
+        atr = (atr * (period - 1) + v) / period
+    return atr
+
+
+def calculate_atr_series(candles: Candles, period: int = 14) -> List[float]:
+    n = len(candles)
+    result = [0.0] * n
+    if n < period + 2:
+        return result
+    tr = [
+        max(
+            0.0,
+            max(
+                candles.h[i] - candles.l[i],
+                abs(candles.h[i] - candles.c[i - 1]),
+                abs(candles.l[i] - candles.c[i - 1]),
+            ),
+        )
+        for i in range(1, n)
+    ]
+    if len(tr) < period:
+        return result
+    cur = sum(tr[:period]) / period
+    result[period] = cur
+    for i in range(period, len(tr)):
+        cur = (cur * (period - 1) + tr[i]) / period
+        result[i + 1] = cur
+    return result
+
+
+def coin_volatility_profile(symbol: str, d: Any) -> Dict[str, float]:
+    cs = d["cs"] if isinstance(d, dict) else d.cs
+    atr = safe_float(d.get("atr")) if isinstance(d, dict) else 0.0
+    if atr <= 0:
+        atr = calculate_atr(cs)
+    price = cs.c[-1] if len(cs) else 0.0
+    atr_pct = (atr / price * 100) if price > 0 else 0.0
+
+    if atr_pct >= 2.0:
+        cat, pen, buf, disp = "high", 0.08, 0.45, 0.85
+    elif atr_pct >= 0.8:
+        cat, pen, buf, disp = "medium", 0.06, 0.38, 0.75
+    else:
+        cat, pen, buf, disp = "low", 0.05, 0.30, 0.65
+
+    return {
+        "atr_pct": atr_pct,
+        "sweep_pen_atr": pen,
+        "sl_buf_atr": buf,
+        "displacement_atr": disp,
+        "category": cat,
+    }
+
+
+def ema(values: List[float], period: int) -> List[float]:
+    if not values or period <= 0:
+        return []
+    alpha = 2.0 / (period + 1.0)
+    out = [float(values[0])]
+    for v in values[1:]:
+        out.append(alpha * float(v) + (1.0 - alpha) * out[-1])
     return out
 
 
-def find_swings(
-    h: List[float], l: List[float], n: int = 2
-) -> Tuple[List[Tuple[int, float]], List[Tuple[int, float]]]:
-    highs: List[Tuple[int, float]] = []
-    lows: List[Tuple[int, float]] = []
-    for i in range(n, len(h) - n):
-        if all(h[i] >= h[i - k] for k in range(1, n + 1)) and all(
-            h[i] >= h[i + k] for k in range(1, n + 1)
-        ):
-            if not highs or abs(h[i] - highs[-1][1]) > 0 or i - highs[-1][0] > n:
-                highs.append((i, h[i]))
-        if all(l[i] <= l[i - k] for k in range(1, n + 1)) and all(
-            l[i] <= l[i + k] for k in range(1, n + 1)
-        ):
-            if not lows or abs(l[i] - lows[-1][1]) > 0 or i - lows[-1][0] > n:
-                lows.append((i, l[i]))
-    return highs, lows
+def detect_trend(candles: Candles) -> Dict[str, Any]:
+    closes = candles.c
+    if len(closes) < 50:
+        return {"trend": "unknown", "strength": 0.0}
+    fast, slow = ema(closes, 20), ema(closes, 50)
+    price = closes[-1]
+    if fast[-1] > slow[-1] and price > fast[-1]:
+        direction = "bullish"
+    elif fast[-1] < slow[-1] and price < fast[-1]:
+        direction = "bearish"
+    else:
+        direction = "neutral"
+
+    denom = max(abs(price), 1e-12)
+    sep = abs(fast[-1] - slow[-1]) / denom * 100
+    slope = (fast[-1] - fast[-6]) / denom * 100
+    strength = clamp(sep * 20 + abs(slope) * 10, 0, 100)
+    return {"trend": direction, "strength": strength, "ema20": fast[-1], "ema50": slow[-1], "ema20_slope": slope}
 
 
-def structure_dir(highs: List[Tuple[int, float]], lows: List[Tuple[int, float]]) -> int:
+def detect_swings(candles: Candles, left: int = 3, right: int = 3) -> List[Dict[str, Any]]:
+    highs, lows = candles.h, candles.l
+    n = min(len(highs), len(lows))
+    if n < left + right + 3:
+        return []
+    out = []
+    for i in range(left, n - right):
+        h, l = highs[i], lows[i]
+        if all(h >= x for x in highs[i - left : i]) and all(h > x for x in highs[i + 1 : i + right + 1]):
+            out.append({"index": i, "price": h, "type": "high"})
+        if all(l <= x for x in lows[i - left : i]) and all(l < x for x in lows[i + 1 : i + right + 1]):
+            out.append({"index": i, "price": l, "type": "low"})
+    out.sort(key=lambda x: x["index"])
+    return out
+
+
+def detect_structure(candles: Candles) -> Dict[str, Any]:
+    swings = detect_swings(candles)
+    highs = [x for x in swings if x["type"] == "high"]
+    lows = [x for x in swings if x["type"] == "low"]
     if len(highs) < 2 or len(lows) < 2:
-        return 0
-    hh = highs[-1][1] > highs[-2][1]
-    hl = lows[-1][1] > lows[-2][1]
-    lh = highs[-1][1] < highs[-2][1]
-    ll = lows[-1][1] < lows[-2][1]
-    if hh and hl:
-        return 1
-    if lh and ll:
-        return -1
-    return 0
-
-
-def structure_trend(
-    c: List[float],
-    highs: List[Tuple[int, float]],
-    lows: List[Tuple[int, float]],
-    atr_v: float = 0.0,
-) -> str:
-    last = c[-1]
-    recent_shift = 0.0
-    if len(c) >= 6 and c[-6] > 0:
-        recent_shift = (last - c[-6]) / c[-6]
-
-    last_hi = highs[-1][1] if highs else None
-    last_lo = lows[-1][1] if lows else None
-    buf = 0.05 * atr_v if atr_v > 0 else 0.0
-
-    if last_hi is not None and last > last_hi + buf and recent_shift >= -0.002:
-        return "UP"
-    if last_lo is not None and last < last_lo - buf and recent_shift <= 0.002:
-        return "DOWN"
-
-    if not highs or not lows:
-        if recent_shift > 0.006:
-            return "UP"
-        if recent_shift < -0.006:
-            return "DOWN"
-        return "RANGE"
-
-    st = structure_dir(highs, lows)
-    if st == 1:
-        if last < last_lo and recent_shift < -0.003:
-            return "DOWN"
-        return "RANGE" if last < last_lo else "UP"
-    if st == -1:
-        if last > last_hi and recent_shift > 0.003:
-            return "UP"
-        return "RANGE" if last > last_hi else "DOWN"
-
-    if recent_shift > 0.005:
-        return "UP"
-    if recent_shift < -0.005:
-        return "DOWN"
-    return "RANGE"
-
-
-def build_tf(cs: Candles, name: str) -> Dict[str, Any]:
-    c, h, l = cs.c, cs.h, cs.l
-    at = atr(h, l, c)
-    cur_atr = max(at[-1], c[-1] * 1e-6)
-    n_swing = 3 if name in ("4h", "1h") else 2
-    highs, lows = find_swings(h, l, n_swing)
-    st = structure_dir(highs, lows)
-    trend = structure_trend(c, highs, lows, cur_atr)
+        return {"structure": "unknown", "bullish": False, "bearish": False, "swings": swings}
+    hh = highs[-1]["price"] > highs[-2]["price"]
+    hl = lows[-1]["price"] > lows[-2]["price"]
+    lh = highs[-1]["price"] < highs[-2]["price"]
+    ll = lows[-1]["price"] < lows[-2]["price"]
+    structure = "bullish" if (hh and hl) else ("bearish" if (lh and ll) else "mixed")
     return {
-        "name": name, "cs": cs, "close": c[-1], "atr": cur_atr,
-        "highs": highs, "lows": lows, "struct": st, "trend": trend, "atr_list": at,
+        "structure": structure,
+        "bullish": structure == "bullish",
+        "bearish": structure == "bearish",
+        "swings": swings,
+        "last_high": highs[-1]["price"],
+        "last_low": lows[-1]["price"],
     }
 
 
-def market_context() -> Dict[str, Any]:
-    ctx: Dict[str, Any] = {"ok": False, "btc_4h": "RANGE", "btc_1h": "RANGE"}
-    try:
-        d4 = build_tf(fetch_klines("BTC_USDT", "4h"), "4h")
-        d1 = build_tf(fetch_klines("BTC_USDT", "1h"), "1h")
-        ctx.update(ok=True, btc_4h=d4["trend"], btc_1h=d1["trend"])
-    except ScanError as e:
-        log.warning("BTC context unavailable: %s", e)
-    return ctx
-
-
-def btc_alignment(ctx: Dict[str, Any], side: str, symbol: str) -> int:
-    if not ctx.get("ok") or symbol.upper().startswith("BTC_"):
-        return 0
-    want, opp = ("UP", "DOWN") if side == "LONG" else ("DOWN", "UP")
-    t4, t1 = ctx["btc_4h"], ctx["btc_1h"]
-    if t1 == want and t4 != opp:
-        return 1
-    if t1 == opp and t4 != want:
-        return -1
-    return 0
-
-
-def coin_volatility_profile(D: Dict[str, Dict[str, Any]], price: float) -> Dict[str, Any]:
-    atr15_pct = (D["15m"]["atr"] / price) * 100.0 if price > 0 else 0.0
-    vols = D["15m"]["cs"].v[-30:]
-    avg_vol = sum(vols) / len(vols) if vols else 0.0
-    high_vol = atr15_pct >= 0.85
+def build_tf(candles: Candles, name: str) -> Dict[str, Any]:
     return {
-        "atr15_pct": atr15_pct,
-        "avg_vol_15m": avg_vol,
-        "high_vol": high_vol,
-        "sweep_pen_atr": 0.08 if high_vol else 0.05,
-        "sl_buf_atr": 0.45 if high_vol else 0.35,
+        "name": name,
+        "cs": candles,
+        "close": candles.c[-1] if len(candles) else 0.0,
+        "atr": calculate_atr(candles),
+        "atr_list": calculate_atr_series(candles),
+        "highs": candles.h,
+        "lows": candles.l,
+        "struct": detect_structure(candles),
+        "trend": detect_trend(candles),
     }
 
 
-def ict_liquidity_pools(d: Dict[str, Any], price: float) -> Dict[str, Any]:
-    tol = 0.2 * d["atr"]
-    above = [p for _, p in d["highs"] if p > price]
-    below = [p for _, p in d["lows"] if p < price]
-    bsl = min(above) if above else None
-    ssl = max(below) if below else None
-    eqh = bool(bsl is not None and sum(1 for _, p in d["highs"] if abs(p - bsl) <= tol) >= 2)
-    eql = bool(ssl is not None and sum(1 for _, p in d["lows"] if abs(p - ssl) <= tol) >= 2)
-    return {"bsl": bsl, "ssl": ssl, "eqh": eqh, "eql": eql, "tf": d["name"]}
+def ict_liquidity_pools(d: Dict[str, Any], lookback: int = 60) -> Dict[str, List[Dict[str, Any]]]:
+    candles = d["cs"]
+    swings = [x for x in detect_swings(candles) if x["index"] >= max(0, len(candles) - lookback)]
+    highs = [x for x in swings if x["type"] == "high"]
+    lows = [x for x in swings if x["type"] == "low"]
+    tol = max(safe_float(d.get("atr")) * 0.18, safe_float(d.get("close")) * 0.0005)
+
+    def _cluster(items: List[Dict[str, Any]], kind: str) -> List[Dict[str, Any]]:
+        groups: List[List[Dict[str, Any]]] = []
+        for pt in sorted(items, key=lambda x: x["price"]):
+            placed = False
+            for grp in groups:
+                center = sum(x["price"] for x in grp) / len(grp)
+                if abs(pt["price"] - center) <= tol:
+                    grp.append(pt)
+                    placed = True
+                    break
+            if not placed:
+                groups.append([pt])
+        return [
+            {
+                "price": sum(x["price"] for x in grp) / len(grp),
+                "kind": kind,
+                "touches": len(grp),
+                "last_index": max(x["index"] for x in grp),
+            }
+            for grp in groups
+            if len(grp) >= 2
+        ]
+
+    return {"buy_side": _cluster(highs, "buy_side"), "sell_side": _cluster(lows, "sell_side")}
 
 
 def detect_sweep(
-    d: Dict[str, Any], side: str, lookback: int = 24, pen_atr: float = 0.05
+    d: Dict[str, Any],
+    side: str,
+    lookback: int = 8,
+    pen_atr: float = 0.05,
 ) -> Optional[Dict[str, Any]]:
-    cs: Candles = d["cs"]
-    n = len(cs)
-    a = d["atr"]
-    long = side == "LONG"
-    pts = [p for p in (d["lows"] if long else d["highs"]) if p[0] >= n - 120]
-    for j in range(n - 1, max(n - 1 - lookback, 2), -1):
-        for si, lvl in reversed(pts):
-            if si >= j - 1:
-                continue
-            if long:
-                ok = (
-                    cs.l[j] < lvl - pen_atr * a
-                    and cs.c[j] >= lvl - 0.02 * a
-                    and all(x >= lvl - pen_atr * a for x in cs.c[si + 1:j])
-                )
-                ext = min(cs.l[j:]) if ok else 0.0
+    side = str(side).upper()
+    if side not in ("LONG", "SHORT"):
+        return None
+    candles = d["cs"]
+    n = len(candles)
+    atr = safe_float(d.get("atr"))
+    if n < 20 or atr <= 0:
+        return None
+
+    swings = detect_swings(candles)
+    pivots = [x for x in swings if x["type"] == ("low" if side == "LONG" else "high")]
+    min_index = max(0, n - lookback - 10)
+    pivots = [x for x in pivots if min_index <= x["index"] < n - 2]
+    if not pivots:
+        return None
+
+    pivots.sort(key=lambda x: x["index"], reverse=True)
+    pen = max(0.0, pen_atr) * atr
+
+    for pivot in pivots:
+        level = pivot["price"]
+        start = max(pivot["index"] + 1, n - lookback - 2)
+        for i in range(n - 2, start - 1, -1):
+            if side == "LONG":
+                swept, reclaimed, extreme = candles.l[i] < level - pen, candles.c[i] > level, candles.l[i]
             else:
-                ok = (
-                    cs.h[j] > lvl + pen_atr * a
-                    and cs.c[j] <= lvl + 0.02 * a
-                    and all(x <= lvl + pen_atr * a for x in cs.c[si + 1:j])
-                )
-                ext = max(cs.h[j:]) if ok else 0.0
-            if ok:
-                is_eq = sum(1 for _, p in pts if abs(p - lvl) <= 0.2 * a) >= 2
-                return {
-                    "idx": j, "level": lvl, "extreme": ext, "age": n - 1 - j, "tf": d["name"],
-                    "pool_type": ("SSL" if long else "BSL") + ("+EQ" if is_eq else ""),
-                }
+                swept, reclaimed, extreme = candles.h[i] > level + pen, candles.c[i] < level, candles.h[i]
+            if not (swept and reclaimed):
+                continue
+
+            hold_idx = None
+            for j in range(i + 1, n):
+                if side == "LONG" and candles.c[j] > level and candles.l[j] > extreme:
+                    hold_idx = j
+                    break
+                if side == "SHORT" and candles.c[j] < level and candles.h[j] < extreme:
+                    hold_idx = j
+                    break
+            if hold_idx is None:
+                continue
+
+            return {
+                "side": side,
+                "tf": d.get("name", "unknown"),
+                "idx": i,
+                "pivot_idx": pivot["index"],
+                "hold_idx": hold_idx,
+                "level": level,
+                "extreme": extreme,
+                "age": n - 1 - i,
+                "atr": atr,
+                "pool_type": "sell_side" if side == "LONG" else "buy_side",
+            }
     return None
+
+
+def premium_discount(d: Dict[str, Any]) -> Dict[str, Any]:
+    candles = d["cs"]
+    if len(candles) < 20:
+        return {"zone": "unknown", "equilibrium": None, "range_high": None, "range_low": None}
+    win = min(60, len(candles))
+    high, low = max(candles.h[-win:]), min(candles.l[-win:])
+    if high <= low:
+        return {"zone": "unknown", "equilibrium": None, "range_high": high, "range_low": low}
+    eq = (high + low) / 2.0
+    cur = candles.c[-1]
+    zone = "discount" if cur < eq else ("premium" if cur > eq else "equilibrium")
+    return {"zone": zone, "equilibrium": eq, "range_high": high, "range_low": low, "current_price": cur}
+
+
+def _candle_arrays(d: Dict[str, Any]) -> Optional[Dict[str, List[float]]]:
+    cs = d.get("cs") if isinstance(d, dict) else None
+    if cs is None:
+        return None
+    try:
+        return {
+            "o": list(cs.o),
+            "h": list(cs.h),
+            "l": list(cs.l),
+            "c": list(cs.c),
+            "v": list(getattr(cs, "v", [])),
+        }
+    except (AttributeError, TypeError):
+        return None
 
 
 def detect_displacement_mss(
-    d: Dict[str, Any], side: str, sweep: Optional[Dict[str, Any]]
+    d: Dict[str, Any],
+    side: str,
+    sweep: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    cs: Candles = d["cs"]
-    a = d["atr"]
-    start_idx = sweep["idx"] if sweep else max(2, len(cs) - 10)
-    end = min(len(cs), start_idx + MSS_MAX_DELAY + 1)
-    if side == "LONG":
-        prior = [p for p in d["highs"] if p[0] < start_idx]
-        if not prior:
+    side = str(side).upper()
+    if side not in ("LONG", "SHORT"):
+        return None
+    arrays = _candle_arrays(d)
+    if not arrays:
+        return None
+    o, h, l, c = arrays["o"], arrays["h"], arrays["l"], arrays["c"]
+    n = len(c)
+    atr = safe_float(d.get("atr"), 0.0)
+    if n < 20 or atr <= 0:
+        return None
+
+    tf = str(d.get("name", ""))
+    if sweep is not None:
+        if str(sweep.get("tf", "")) != tf:
             return None
-        lvl = prior[-1][1]
-        for k in range(start_idx, end):
-            body = cs.c[k] - cs.o[k]
-            if cs.c[k] > lvl and body >= MSS_MIN_BODY * a:
-                return {"idx": k, "level": lvl, "tf": d["name"], "disp_atr": max(0.7, body / a)}
+        sweep_idx = int(sweep.get("idx", -1))
+        if sweep_idx < 0 or sweep_idx >= n - 1:
+            return None
+        start_idx = sweep_idx + 1
     else:
-        prior = [p for p in d["lows"] if p[0] < start_idx]
-        if not prior:
-            return None
-        lvl = prior[-1][1]
-        for k in range(start_idx, end):
-            body = cs.o[k] - cs.c[k]
-            if cs.c[k] < lvl and body >= MSS_MIN_BODY * a:
-                return {"idx": k, "level": lvl, "tf": d["name"], "disp_atr": max(0.7, body / a)}
+        sweep_idx = None
+        start_idx = max(5, n - MSS_MAX_DELAY - 1)
+
+    end_idx = min(n - 1, start_idx + MSS_MAX_DELAY)
+    for i in range(start_idx, end_idx + 1):
+        body = abs(c[i] - o[i])
+        body_atr = body / atr if atr else 0.0
+        if body_atr < MSS_MIN_BODY:
+            continue
+        lb_start = max(0, i - 12)
+        prior_high = max(h[lb_start:i]) if i > lb_start else h[i]
+        prior_low = min(l[lb_start:i]) if i > lb_start else l[i]
+
+        if side == "LONG":
+            directional, broken, level = c[i] > o[i], c[i] > prior_high, prior_high
+        else:
+            directional, broken, level = c[i] < o[i], c[i] < prior_low, prior_low
+        if not (directional and broken):
+            continue
+
+        rng = max(h[i] - l[i], 1e-12)
+        close_pos = (c[i] - l[i]) / rng if side == "LONG" else (h[i] - c[i]) / rng
+        if close_pos < 0.65:
+            continue
+
+        return {
+            "side": side,
+            "tf": tf,
+            "idx": i,
+            "level": float(level),
+            "body": float(body),
+            "body_atr": float(body_atr),
+            "age": n - 1 - i,
+            "sweep_idx": sweep_idx,
+            "close_position": float(close_pos),
+        }
     return None
 
 
-def find_fvgs(cs: Candles, atr_v: float, side: str, lookback: int = 50) -> List[Dict[str, float]]:
-    n = len(cs)
-    out: List[Dict[str, float]] = []
-    for i in range(max(2, n - lookback), n):
-        if side == "LONG":
-            lo, hi = cs.h[i - 2], cs.l[i]
-            if hi > lo and (hi - lo) >= 0.14 * atr_v:
-                later = min(cs.l[i + 1:]) if i + 1 < n else float("inf")
-                if later > lo:
-                    out.append({"bottom": lo, "top": hi})
-        else:
-            hi, lo = cs.l[i - 2], cs.h[i]
-            if hi > lo and (hi - lo) >= 0.14 * atr_v:
-                later = max(cs.h[i + 1:]) if i + 1 < n else float("-inf")
-                if later < hi:
-                    out.append({"bottom": lo, "top": hi})
-    return out
+def find_fvgs(d: Dict[str, Any], side: Optional[str] = None, after_idx: int = 0) -> List[Dict[str, Any]]:
+    arrays = _candle_arrays(d)
+    if not arrays:
+        return []
+    h, l = arrays["h"], arrays["l"]
+    n = len(h)
+    tf = str(d.get("name", ""))
+    side_filter = str(side).upper() if side else None
+    if side_filter not in (None, "LONG", "SHORT"):
+        return []
+
+    start = max(2, int(after_idx) if after_idx is not None else 2)
+    start = max(start, n - FVG_MAX_AGE - 1)
+    zones = []
+
+    for i in range(start, n):
+        first = i - 2
+        if side_filter in (None, "LONG") and l[i] > h[first]:
+            z_low, z_high = float(h[first]), float(l[i])
+            if z_high > z_low and not any(x <= z_low for x in l[i + 1 : n]):
+                zones.append({
+                    "kind": "FVG", "direction": "LONG", "tf": tf, "idx": i,
+                    "low": z_low, "high": z_high, "mid": (z_low + z_high) / 2.0,
+                    "age": n - 1 - i, "filled": False,
+                })
+        if side_filter in (None, "SHORT") and h[i] < l[first]:
+            z_low, z_high = float(h[i]), float(l[first])
+            if z_high > z_low and not any(x >= z_high for x in h[i + 1 : n]):
+                zones.append({
+                    "kind": "FVG", "direction": "SHORT", "tf": tf, "idx": i,
+                    "low": z_low, "high": z_high, "mid": (z_low + z_high) / 2.0,
+                    "age": n - 1 - i, "filled": False,
+                })
+    zones.sort(key=lambda z: z["idx"], reverse=True)
+    return zones
 
 
-def find_obs(cs: Candles, atr_v: float, side: str, lookback: int = 60) -> List[Dict[str, float]]:
-    n = len(cs)
-    out: List[Dict[str, float]] = []
-    for i in range(max(1, n - lookback), n - 2):
-        if side == "LONG" and cs.c[i] < cs.o[i]:
-            move = max(cs.h[i + 1:min(n, i + 5)]) - cs.h[i]
-            if move >= 0.75 * atr_v and min(cs.c[i + 1:]) >= cs.l[i]:
-                out.append({"bottom": cs.l[i], "top": max(cs.o[i], cs.c[i])})
-        elif side == "SHORT" and cs.c[i] > cs.o[i]:
-            move = cs.l[i] - min(cs.l[i + 1:min(n, i + 5)])
-            if move >= 0.75 * atr_v and max(cs.c[i + 1:]) <= cs.h[i]:
-                out.append({"bottom": min(cs.o[i], cs.c[i]), "top": cs.h[i]})
-    return out
-
-
-def _zones_for(d: Dict[str, Any], side: str) -> List[Dict[str, Any]]:
-    zs: List[Dict[str, Any]] = []
-    for z in find_fvgs(d["cs"], d["atr"], side):
-        zs.append({"bottom": z["bottom"], "top": z["top"], "kind": "FVG", "tf": d["name"]})
-    for z in find_obs(d["cs"], d["atr"], side):
-        zs.append({"bottom": z["bottom"], "top": z["top"], "kind": "OB", "tf": d["name"]})
-    return zs
+def find_obs(d: Dict[str, Any], side: str, after_idx: Optional[int] = None, lookback: int = 8) -> List[Dict[str, Any]]:
+    side = str(side).upper()
+    if side not in ("LONG", "SHORT"):
+        return []
+    arrays = _candle_arrays(d)
+    if not arrays:
+        return []
+    o, h, l, c = arrays["o"], arrays["h"], arrays["l"], arrays["c"]
+    n = len(c)
+    if n < 5:
+        return []
+    end_idx = min(int(after_idx), n - 1) if after_idx is not None else n - 1
+    start_idx = max(0, end_idx - max(1, int(lookback)))
+    zones = []
+    for i in range(end_idx - 1, start_idx - 1, -1):
+        if side == "LONG" and not (c[i] < o[i]):
+            continue
+        if side == "SHORT" and not (c[i] > o[i]):
+            continue
+        z_low, z_high = float(l[i]), float(h[i])
+        if z_high <= z_low:
+            continue
+        invalidated = any(x < z_low for x in l[i + 1 : n]) if side == "LONG" else any(x > z_high for x in h[i + 1 : n])
+        if invalidated:
+            continue
+        zones.append({
+            "kind": "OB", "direction": side, "tf": str(d.get("name", "")), "idx": i,
+            "low": z_low, "high": z_high, "mid": (z_low + z_high) / 2.0,
+            "age": n - 1 - i, "filled": False,
+        })
+        break
+    return zones
 
 
 def pick_ict_zone(
-    ds: List[Dict[str, Any]], side: str, price: float
+    d: Dict[str, Any],
+    side: str,
+    price: Optional[float] = None,
+    mss: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    long = side == "LONG"
-    allz: List[Dict[str, Any]] = []
-    for d in ds:
-        allz.extend(_zones_for(d, side))
-
-    def dist(z: Dict[str, Any]) -> float:
-        if z["bottom"] <= price <= z["top"]:
-            return 0.0
-        return max(0.0, price - z["top"]) if long else max(0.0, z["bottom"] - price)
-
-    def valid(z: Dict[str, Any]) -> bool:
-        if z["top"] <= z["bottom"]:
-            return False
-        dist_pct = dist(z) / price * 100.0 if price > 0 else 999.0
-        if long:
-            return z["bottom"] <= price * 1.001 and dist_pct <= MAX_ENTRY_DIST_PCT
-        return z["top"] >= price * 0.999 and dist_pct <= MAX_ENTRY_DIST_PCT
-
-    cands: List[Tuple[int, float, Dict[str, Any]]] = []
-    fvgs = [z for z in allz if z["kind"] == "FVG"]
-    obs = [z for z in allz if z["kind"] == "OB"]
-    for f in fvgs:
-        for o in obs:
-            lo, hi = max(f["bottom"], o["bottom"]), min(f["top"], o["top"])
-            if hi > lo:
-                z = {"bottom": lo, "top": hi, "kind": "OB+FVG", "tf": f["tf"]}
-                if valid(z):
-                    cands.append((0, dist(z), z))
-    for z in allz:
-        if valid(z):
-            cands.append((1 if z["kind"] == "FVG" else 2, dist(z), z))
-    if not cands:
+    side = str(side).upper()
+    if side not in ("LONG", "SHORT"):
         return None
-    cands.sort(key=lambda x: (x[0], x[1]))
-    return cands[0][2]
+    tf = str(d.get("name", ""))
+    after_idx = 0
+    if mss is not None:
+        if str(mss.get("tf", "")) != tf:
+            return None
+        after_idx = int(mss.get("idx", 0))
 
-
-def ltf_micro_liquidity(layer: Dict[str, Any], side: str, ref_price: float) -> Optional[float]:
-    if not layer:
-        return None
-    pts = [p for _, p in (layer["lows"] if side == "LONG" else layer["highs"])]
-    if not pts:
-        return None
-    if side == "LONG":
-        below = [p for p in pts if p < ref_price]
-        return max(below) if below else None
-    above = [p for p in pts if p > ref_price]
-    return min(above) if above else None
-
-
-def ltf_refine_entry(
-    D: Dict[str, Dict[str, Any]],
-    side: str,
-    base_entry: float,
-    base_sl: float,
-    price: float,
-    prof: Dict[str, Any],
-) -> Tuple[float, float, Optional[str]]:
-    layer = D.get("5m")
-    if not layer:
-        return base_entry, base_sl, None
-
-    micro_sw = detect_sweep(layer, side, lookback=16, pen_atr=prof["sweep_pen_atr"])
-    zones = _zones_for(layer, side)
-    band = max(abs(base_entry - base_sl) * 1.1, 0.8 * layer["atr"])
-
-    if zones:
-        near_zones = [
-            z for z in zones
-            if abs(((z["bottom"] + z["top"]) / 2.0) - base_entry) <= band
-            and abs(((z["bottom"] + z["top"]) / 2.0) - price) / price * 100.0 <= MAX_ENTRY_DIST_PCT
-        ]
-        if near_zones:
-            near_zones.sort(key=lambda z: abs(((z["bottom"] + z["top"]) / 2.0) - base_entry))
-            best = near_zones[0]
-            refined_entry = (
-                min(price, best["top"] - 0.25 * (best["top"] - best["bottom"]))
-                if side == "LONG"
-                else max(price, best["bottom"] + 0.25 * (best["top"] - best["bottom"]))
-            )
-            buf = prof["sl_buf_atr"] * layer["atr"]
-            micro_lvl = ltf_micro_liquidity(layer, side, refined_entry)
-            if side == "LONG":
-                anchor_low = min(best["bottom"], micro_sw["extreme"]) if micro_sw else best["bottom"]
-                if micro_lvl is not None and abs(micro_lvl - anchor_low) <= 1.2 * layer["atr"]:
-                    anchor_low = min(anchor_low, micro_lvl)
-                cand_sl = min(base_sl, anchor_low - buf)
-                if cand_sl < refined_entry * (1.0 - MIN_STOP_PCT / 100.0) and price > cand_sl:
-                    sw_note = " + Sweep لایه۳" if micro_sw else ""
-                    return refined_entry, cand_sl, "لایه ۳ (5m %s%s)" % (best["kind"], sw_note)
-            else:
-                anchor_high = max(best["top"], micro_sw["extreme"]) if micro_sw else best["top"]
-                if micro_lvl is not None and abs(micro_lvl - anchor_high) <= 1.2 * layer["atr"]:
-                    anchor_high = max(anchor_high, micro_lvl)
-                cand_sl = max(base_sl, anchor_high + buf)
-                if cand_sl > refined_entry * (1.0 + MIN_STOP_PCT / 100.0) and price < cand_sl:
-                    sw_note = " + Sweep لایه۳" if micro_sw else ""
-                    return refined_entry, cand_sl, "لایه ۳ (5m %s%s)" % (best["kind"], sw_note)
-
-    return base_entry, base_sl, None
-
-
-def active_chart_leg(d: Dict[str, Any], bars: int = ACTIVE_SWING_BARS) -> Optional[Dict[str, Any]]:
-    cs: Candles = d["cs"]
-    n = len(cs)
-    start = max(0, n - bars)
-    hs = [p for p in d["highs"] if p[0] >= start]
-    ls = [p for p in d["lows"] if p[0] >= start]
-    if not hs or not ls:
-        return None
-    hi_i, hi_v = max(hs, key=lambda x: x[1])
-    lo_i, lo_v = min(ls, key=lambda x: x[1])
-    diff = hi_v - lo_v
-    if diff < 0.6 * d["atr"]:
-        return None
-    if lo_i < hi_i:
-        return {"dir": "UP", "A": lo_v, "B": hi_v, "diff": diff, "tf": d["name"]}
-    return {"dir": "DOWN", "A": hi_v, "B": lo_v, "diff": diff, "tf": d["name"]}
-
-
-def _fib_sniper_entry(
-    D: Dict[str, Dict[str, Any]],
-    side: str,
-    price: float,
-    zone: Optional[Dict[str, Any]],
-) -> Optional[Tuple[float, str, bool]]:
-    if price <= 0:
+    candidates = list(find_fvgs(d, side=side, after_idx=after_idx))
+    if mss is not None:
+        candidates.extend(find_obs(d, side, after_idx=int(mss.get("idx", 0)), lookback=10))
+    if not candidates:
         return None
 
-    legs: List[Dict[str, Any]] = []
-    for tf_name, bars in (("1h", 120), ("4h", 120), ("15m", 80)):
-        lg = active_chart_leg(D[tf_name], bars)
-        if lg:
-            legs.append(lg)
+    cur = safe_float(price, safe_float(d.get("close"), 0.0))
+    for z in candidates:
+        mid = safe_float(z.get("mid"), 0.0)
+        z["distance_pct"] = abs(cur - mid) / cur * 100.0 if cur > 0 else 999.0
+        z["directional"] = (z["mid"] <= cur) if side == "LONG" else (z["mid"] >= cur)
 
-    # Prioritize OTE golden pocket (0.618 - 0.705)
-    ratios = [
-        ("Fib 0.618 (OTE)", 0.618),
-        ("Fib 0.705 (OTE)", 0.705),
-        ("Fib 0.5", 0.500),
-        ("Fib 0.786", 0.786),
-    ]
-
-    best_confluent: Optional[Tuple[float, float, str]] = None
-    best_proximal: Optional[Tuple[float, float, str]] = None
-
-    for lg in legs:
-        hi = max(lg["A"], lg["B"])
-        lo = min(lg["A"], lg["B"])
-        span = hi - lo
-        if span <= 0:
-            continue
-
-        for r_lbl, r_val in ratios:
-            lvl = lo + r_val * span
-            if side == "LONG" and lvl > price * 1.001:
-                continue
-            if side == "SHORT" and lvl < price * 0.999:
-                continue
-            dist_pct = abs(lvl - price) / price * 100.0
-            if dist_pct > MAX_ENTRY_DIST_PCT:
-                continue
-
-            full_lbl = "%s [%s]" % (r_lbl, lg["tf"])
-            confluent = False
-            if zone and zone["bottom"] <= lvl <= zone["top"]:
-                confluent = True
-            elif zone:
-                z_span = max(zone["top"] - zone["bottom"], price * 0.001)
-                if min(abs(lvl - zone["bottom"]), abs(lvl - zone["top"])) <= 0.35 * z_span:
-                    confluent = True
-
-            if confluent:
-                if best_confluent is None or dist_pct < best_confluent[0]:
-                    best_confluent = (dist_pct, lvl, full_lbl)
-            else:
-                if best_proximal is None or dist_pct < best_proximal[0]:
-                    best_proximal = (dist_pct, lvl, full_lbl)
-
-    if best_confluent:
-        return best_confluent[1], best_confluent[2], True
-    if best_proximal:
-        return best_proximal[1], best_proximal[2], False
-    return None
-
-
-def premium_discount(D: Dict[str, Dict[str, Any]], price: float) -> Optional[Dict[str, Any]]:
-    leg = active_chart_leg(D["4h"], 120) or active_chart_leg(D["1h"], 120) or active_chart_leg(D["15m"], 80)
-    if not leg:
-        return None
-    hi = max(leg["A"], leg["B"])
-    lo = min(leg["A"], leg["B"])
-    if hi <= lo:
-        return None
-    pos = max(0.0, min(100.0, (price - lo) / (hi - lo) * 100.0))
-    zone = "پریمیوم (بالا)" if pos > 50 else "دیسکانت (پایین)"
-    return {"pos": pos, "zone": zone, "eq": (hi + lo) / 2.0}
-
-
-def current_session_fa() -> str:
-    utc_h = datetime.now(timezone.utc).hour
-    if 0 <= utc_h < 7:
-        return "سشن آسیا"
-    if 7 <= utc_h < 12:
-        return "سشن لندن"
-    if 12 <= utc_h < 17:
-        return "هم‌پوشانی لندن/نیویورک"
-    return "سشن نیویورک"
-
-
-def _session_bonus() -> float:
-    utc_h = datetime.now(timezone.utc).hour
-    if 7 <= utc_h < 17:
-        return 2.0
-    if utc_h < 7:
-        return -1.0
-    return 0.5
-
-
-def _recent_momentum(D: Dict[str, Dict[str, Any]]) -> float:
-    score = 0.0
-    for tf_name, weight in (("5m", 1.4), ("15m", 1.8)):
-        d = D.get(tf_name)
-        if not d:
-            continue
-        cs: Candles = d["cs"]
-        a = max(d["atr"], 1e-12)
-        n = len(cs)
-        if n < 6:
-            continue
-        for i in range(n - 5, n):
-            recency_mult = 1.6 if i >= n - 2 else 0.75
-            body = cs.c[i] - cs.o[i]
-            rng = max(cs.h[i] - cs.l[i], 1e-12)
-            strength = max(-1.5, min(1.5, body / a))
-            close_pos = (cs.c[i] - cs.l[i]) / rng
-            bias_c = (close_pos - 0.5) * 2.0
-            score += weight * recency_mult * (0.65 * strength + 0.35 * bias_c)
-
-        shift_pct = ((cs.c[-1] - cs.c[-4]) / max(cs.c[-4], 1e-12)) * 100.0
-        score += weight * max(-2.2, min(2.2, shift_pct * 1.8))
-
-    return score
-
-
-def _last_closed_candle_aligned(D: Dict[str, Dict[str, Any]], side: str) -> bool:
-    d15 = D.get("15m")
-    d5 = D.get("5m")
-    if not d15 or not d5 or len(d15["cs"]) < 1 or len(d5["cs"]) < 1:
-        return False
-
-    c15, o15, a15 = d15["cs"].c[-1], d15["cs"].o[-1], max(d15["atr"], 1e-12)
-    c5, o5 = d5["cs"].c[-1], d5["cs"].o[-1]
-
-    if side == "SHORT":
-        if (c15 - o15) >= 0.45 * a15:
-            return False
-        return (c15 < o15) or (c5 < o5)
-
-    if (o15 - c15) >= 0.45 * a15:
-        return False
-    return (c15 > o15) or (c5 > o5)
-
-
-def _flow_metrics(D: Dict[str, Dict[str, Any]], side: str) -> Tuple[float, int]:
-    ratios: List[float] = []
-    aligned_hits = 0
-    for tf_name in ("15m", "5m"):
-        d = D.get(tf_name)
-        if not d:
-            continue
-        cs: Candles = d["cs"]
-        if len(cs.v) < 25:
-            continue
-        base_vols = [x for x in cs.v[-25:-3] if x > 0]
-        recent_vols = [x for x in cs.v[-3:] if x > 0]
-        if not base_vols or not recent_vols:
-            continue
-        avg_base = sum(base_vols) / len(base_vols)
-        avg_rec = sum(recent_vols) / len(recent_vols)
-        ratios.append(avg_rec / max(avg_base, 1e-12))
-        for idx in range(len(cs.c) - 3, len(cs.c)):
-            is_bull = cs.c[idx] > cs.o[idx]
-            if (side == "LONG" and is_bull) or (side == "SHORT" and not is_bull):
-                if cs.v[idx] >= 1.25 * avg_base:
-                    aligned_hits += 1
-    vol_ratio = sum(ratios) / len(ratios) if ratios else 1.0
-    return vol_ratio, aligned_hits
-
-
-def _is_aligned(trend: str, side: str) -> bool:
-    return (side == "LONG" and trend == "UP") or (side == "SHORT" and trend == "DOWN")
-
-
-def _is_opposed(trend: str, side: str) -> bool:
-    return (side == "LONG" and trend == "DOWN") or (side == "SHORT" and trend == "UP")
-
-
-def _build_chart_intel(D: Dict[str, Dict[str, Any]], price: float) -> Dict[str, Any]:
-    d15 = D["15m"]
-    d1 = D["1h"]
-    sr15 = detect_key_sr_levels(d15["highs"], d15["lows"], d15["cs"].c, d15["atr"], price)
-    sr1h = detect_key_sr_levels(d1["highs"], d1["lows"], d1["cs"].c, d1["atr"], price)
-    phase15 = detect_market_phase(d15["cs"], d15["atr"], d15["highs"], d15["lows"])
-    phase1h = detect_market_phase(d1["cs"], d1["atr"], d1["highs"], d1["lows"])
-    lit_long = (
-        detect_lit_setup(d15["cs"], d15["atr"], "LONG")
-        or detect_lit_setup(D["5m"]["cs"], D["5m"]["atr"], "LONG")
-    )
-    lit_short = (
-        detect_lit_setup(d15["cs"], d15["atr"], "SHORT")
-        or detect_lit_setup(D["5m"]["cs"], D["5m"]["atr"], "SHORT")
-    )
-    fib1h = compute_fib_levels(d1["highs"], d1["lows"], d1["cs"], d1["atr"], price)
-    fib15 = compute_fib_levels(d15["highs"], d15["lows"], d15["cs"], d15["atr"], price)
-
-    supports = sr15["supports"] or sr1h["supports"]
-    resistances = sr15["resistances"] or sr1h["resistances"]
-    return {
-        "supports": supports,
-        "resistances": resistances,
-        "phase15": phase15,
-        "phase1h": phase1h,
-        "lit_long": lit_long,
-        "lit_short": lit_short,
-        "fib1h": fib1h,
-        "fib15": fib15,
-    }
-
-
-def evaluate_five_pillars(
-    symbol: str,
-    D: Dict[str, Dict[str, Any]],
-    side: str,
-    prof: Dict[str, Any],
-    ctx: Dict[str, Any],
-    sweep_obj: Optional[Dict[str, Any]],
-    mss_obj: Optional[Dict[str, Any]],
-    lit_obj: Optional[Dict[str, Any]],
-    fib_tag: Optional[str],
-    fib_conf: bool,
-    pd_aligned: bool,
-    dist_pct: float,
-    risk_pct: float,
-    rr1: float,
-    rr2: Optional[float],
-    book: Optional[float],
-) -> Dict[str, Any]:
-    d4, d1, d15 = D["4h"], D["1h"], D["15m"]
-
-    tech = 4.0
-    tech += 4.0 if _is_aligned(d4["trend"], side) else (-2.0 if _is_opposed(d4["trend"], side) else 0.0)
-    tech += 3.5 if _is_aligned(d1["trend"], side) else (-2.0 if _is_opposed(d1["trend"], side) else 0.0)
-    tech += 2.0 if _is_aligned(d15["trend"], side) else 0.0
-    tech += 2.5 if sweep_obj else 0.0
-    tech += 2.0 if lit_obj else 0.0
-    tech += 2.5 if mss_obj else 0.0
-    tech += 2.0 if fib_conf else (1.0 if fib_tag else 0.0)
-    tech += 1.5 if pd_aligned else 0.0
-    tech = _clamp(tech)
-
-    fund = 10.0
-    notes: List[str] = []
-    ba = btc_alignment(ctx, side, symbol)
-    if symbol.upper().startswith("BTC_"):
-        fund += 3.0
-        notes.append("BTC پیشرو بازار")
-    elif ba == 1:
-        fund += 6.0
-        notes.append("هم‌جهت با BTC")
-    elif ba == -1:
-        fund -= 6.0
-        notes.append("خلاف BTC")
-    elif ctx.get("ok"):
-        notes.append("BTC خنثی")
-    else:
-        notes.append("داده BTC نامشخص")
-    if symbol.upper() in FUNDAMENTAL_WATCH_SYMBOLS:
-        fund -= 6.0
-        notes.append("رویداد/توکنومیک")
-    if NEWS_PAUSE:
-        fund -= 7.0
-        notes.append("هشدار اخبار کلان")
-    fund += _session_bonus()
-    fund = _clamp(fund)
-
-    opp = 6.0
-    if abs(dist_pct) <= 0.3:
-        opp += 6.0
-    elif abs(dist_pct) <= 1.0:
-        opp += 4.0
-    elif abs(dist_pct) <= MAX_ENTRY_DIST_PCT:
-        opp += 2.0
-    a15 = prof.get("atr15_pct", 0.0)
-    if 0.15 <= a15 <= 0.9:
-        opp += 3.0
-    elif a15 > 1.2:
-        opp -= 2.0
-    if prof.get("avg_vol_15m", 0.0) > 0:
-        opp += 2.0
-    if rr1 >= 2.0:
-        opp += 3.0
-    opp = _clamp(opp)
-
-    vol_ratio, hits = _flow_metrics(D, side)
-    flow = 6.0
-    if vol_ratio >= 1.8:
-        flow += 7.0
-    elif vol_ratio >= 1.4:
-        flow += 5.0
-    elif vol_ratio >= 1.1:
-        flow += 3.0
-    elif vol_ratio < 0.9:
-        flow -= 2.0
-    flow += min(3.0, 1.5 * hits)
-    book_txt = ""
-    if book is not None:
-        favour = book if side == "LONG" else (1.0 / book if book > 0 else 1.0)
-        if favour >= 1.3:
-            flow += 4.0
-            book_txt = " | عمق سفارش هم‌جهت (%.2f)" % favour
-        elif favour <= 0.77:
-            flow -= 3.0
-            book_txt = " | عمق سفارش مخالف (%.2f)" % favour
-        else:
-            book_txt = " | عمق سفارش متعادل"
-    flow = _clamp(flow)
-    flow_txt = "حجم %.1fx%s" % (vol_ratio, book_txt)
-
-    risk = 4.0
-    if rr1 >= 2.0:
-        risk += 7.0
-    elif rr1 >= 1.65:
-        risk += 5.0
-    elif rr1 >= MIN_RR1_NET:
-        risk += 3.0
-    if 0.45 <= risk_pct <= 1.8:
-        risk += 5.0
-    elif MIN_STOP_PCT <= risk_pct <= MAX_STOP_PCT:
-        risk += 2.0
-    if rr2 is not None and rr2 >= 2.5:
-        risk += 2.0
-    if _is_opposed(d4["trend"], side):
-        risk -= 2.0
-    risk = _clamp(risk)
-
-    total = int(round(tech + fund + opp + flow + risk))
-    grade = "A+" if total >= 85 else "A" if total >= 75 else "B" if total >= 65 else "C"
-    return {
-        "total_score": total, "grade": grade,
-        "tech": tech, "fund": fund, "opp": opp, "flow": flow, "risk": risk,
-        "fund_txt": " / ".join(notes), "flow_txt": flow_txt, "vol_ratio": vol_ratio,
-    }
-
-
-def _build_targets(
-    D: Dict[str, Dict[str, Any]],
-    side: str,
-    entry: float,
-    sl: float,
-    leg: Dict[str, Any],
-) -> List[Tuple[str, float, float]]:
-    risk_pct = abs(sl - entry) / entry * 100.0
-    cost = 2.0 * FEE_PCT
-    if risk_pct <= 0:
-        return []
-
-    def net_rr(t: float) -> float:
-        if side == "LONG" and t <= entry:
-            return 0.0
-        if side == "SHORT" and t >= entry:
-            return 0.0
-        dist_pct = abs(t - entry) / entry * 100.0
-        return (dist_pct - cost) / (risk_pct + cost)
-
-    A, B, diff = leg["A"], leg["B"], leg["diff"]
-    cands: List[Tuple[str, float]] = []
-
-    if side == "LONG":
-        if leg["dir"] == "UP":
-            cands.append(("سقف موج (1.0)", B))
-            cands.append(("فیبو 1.272", A + 1.272 * diff))
-            cands.append(("فیبو 1.618", A + 1.618 * diff))
-        for tf_name, lbl in (("15m", "BSL 15m"), ("1h", "BSL 1H"), ("4h", "BSL 4H")):
-            for _, p in D[tf_name]["highs"]:
-                if p > entry:
-                    cands.append((lbl, p))
-        cands.append(("هدف گام ۱", entry * (1.0 + max(0.85, 1.65 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۲", entry * (1.0 + max(1.35, 2.50 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۳", entry * (1.0 + max(2.05, 3.70 * risk_pct) / 100.0)))
-    else:
-        if leg["dir"] == "DOWN":
-            cands.append(("کف موج (1.0)", B))
-            cands.append(("فیبو 1.272", A - 1.272 * diff))
-            cands.append(("فیبو 1.618", A - 1.618 * diff))
-        for tf_name, lbl in (("15m", "SSL 15m"), ("1h", "SSL 1H"), ("4h", "SSL 4H")):
-            for _, p in D[tf_name]["lows"]:
-                if p < entry:
-                    cands.append((lbl, p))
-        cands.append(("هدف گام ۱", entry * (1.0 - max(0.85, 1.65 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۲", entry * (1.0 - max(1.35, 2.50 * risk_pct) / 100.0)))
-        cands.append(("هدف گام ۳", entry * (1.0 - max(2.05, 3.70 * risk_pct) / 100.0)))
-
-    cands.sort(key=lambda x: abs(x[1] - entry))
-    min_step_pct = max(0.30, 0.45 * risk_pct)
-    selected: List[Tuple[str, float, float]] = []
-    last_dist = 0.0
-    used_labels = set()
-
-    for lbl, lvl in cands:
-        ratio = net_rr(lvl)
-        if ratio < MIN_RR1_NET or ratio > MAX_TP_RR:
-            continue
-        dist_pct = abs(lvl - entry) / entry * 100.0
-        if dist_pct < last_dist + min_step_pct:
-            continue
-        if lbl in used_labels:
-            continue
-        selected.append((lbl, lvl, ratio))
-        used_labels.add(lbl)
-        last_dist = dist_pct
-        if len(selected) == 3:
-            break
-
+    candidates.sort(key=lambda z: (not z.get("directional", False), z.get("distance_pct", 999.0), z.get("age", 999)))
+    selected = candidates[0]
+    selected["selection_tf"] = tf
     return selected
 
 
-def _overview_bias(D: Dict[str, Dict[str, Any]], price: float) -> Tuple[str, str, int]:
-    """
-    Combine HTF trend with live 15m/5m impulse so a sharp green/red surge off a swing
-    extreme is not falsely labeled as an opposing 'strong' bias.
-    """
-    score = 0
-    for tf, w in (("4h", 2), ("1h", 2), ("15m", 1)):
-        t = D[tf]["trend"]
-        score += w if t == "UP" else -w if t == "DOWN" else 0
+# ============================================================
+# RISK, SCORING & DIAGNOSTICS
+# ============================================================
 
-    mom = _recent_momentum(D)
-    if mom >= 1.4:
-        score += 2
-    elif mom <= -1.4:
-        score -= 2
-
-    pd_ = premium_discount(D, price)
-    if pd_:
-        score += 1 if pd_["pos"] < 45 else -1 if pd_["pos"] > 55 else 0
-
-    bias = "لانگ" if score > 0 else "شورت" if score < 0 else "خنثی"
-    strength = "قوی" if abs(score) >= 3 else "ضعیف" if abs(score) >= 1 else "خنثی"
-    return bias, strength, score
+def _percent_change(a: float, b: float) -> float:
+    if not a or not finite(a) or not finite(b):
+        return 0.0
+    return abs(b - a) / abs(a) * 100.0
 
 
-def _candidate_side(
-    D: Dict[str, Dict[str, Any]],
-    pd_: Optional[Dict[str, Any]],
-    intel: Optional[Dict[str, Any]] = None,
-) -> Optional[str]:
-    d4, d1, d15 = D["4h"], D["1h"], D["15m"]
-    mom = _recent_momentum(D)
-    if abs(mom) < MIN_MOMENTUM_ABS:
-        return None
-    pos = pd_["pos"] if pd_ else 50.0
-    ph15 = (intel or {}).get("phase15", {}).get("phase", "")
-    ph1h = (intel or {}).get("phase1h", {}).get("phase", "")
-
-    if mom <= -MIN_MOMENTUM_ABS:
-        if d4["trend"] == "UP" and d1["trend"] == "UP":
-            return None
-        if pos < 25.0 or ph15 == "ACCUMULATION" or ph1h == "ACCUMULATION":
-            if not (d4["trend"] == "DOWN" and d1["trend"] == "DOWN" and ph15 != "ACCUMULATION" and pos >= 18.0):
-                return None
-        if d15["trend"] == "DOWN" or d1["trend"] == "DOWN" or d4["trend"] == "DOWN":
-            return "SHORT"
-        return None
-
-    if d4["trend"] == "DOWN" and d1["trend"] == "DOWN":
-        return None
-    if pos > 75.0 or ph15 == "DISTRIBUTION" or ph1h == "DISTRIBUTION":
-        if not (d4["trend"] == "UP" and d1["trend"] == "UP" and ph15 != "DISTRIBUTION" and pos <= 82.0):
-            return None
-    if d15["trend"] == "UP" or d1["trend"] == "UP" or d4["trend"] == "UP":
-        return "LONG"
-    return None
+def _round_price(value: float) -> float:
+    value = safe_float(value, 0.0)
+    if value <= 0:
+        return 0.0
+    if value >= 1000:
+        return round(value, 2)
+    if value >= 1:
+        return round(value, 4)
+    if value >= 0.01:
+        return round(value, 6)
+    return round(value, 8)
 
 
-def _build_analysis_lines(
-    D: Dict[str, Dict[str, Any]],
-    side: str,
-    price: float,
-    entry: float,
-    sl: float,
-    entry_src: str,
-    sweep_obj: Optional[Dict[str, Any]],
-    mss_obj: Optional[Dict[str, Any]],
-    lit_obj: Optional[Dict[str, Any]],
-    intel: Dict[str, Any],
-    pd_: Optional[Dict[str, Any]],
-    counter: bool,
-    btc_align: int,
-    ltf_tag: Optional[str],
-    tp1_lbl: str,
-    tp1: float,
-) -> List[str]:
-    d4, d1, d15 = D["4h"], D["1h"], D["15m"]
-    long = side == "LONG"
-    htf = "4H %s / 1H %s / 15m %s" % (TREND_FA[d4["trend"]], TREND_FA[d1["trend"]], TREND_FA[d15["trend"]])
-    if pd_:
-        htf += " | قیمت در %s (%.0f%%)" % (pd_["zone"], pd_["pos"])
-    ph_lbl = intel.get("phase15", {}).get("label")
-    if ph_lbl:
-        htf += " | فاز 15m: %s" % ph_lbl
-
-    if counter:
-        mode = "خلاف روند HTF (فقط با Sweep+MSS؛ ریسک نصف شده)"
-    elif _is_aligned(d4["trend"], side) and _is_aligned(d1["trend"], side):
-        mode = "هم‌راستا با 4H و 1H"
+def structural_stop(side: str, entry: float, zone: Dict[str, Any], sweep: Optional[Dict[str, Any]] = None, atr: float = 0.0) -> float:
+    side = str(side).upper()
+    if entry <= 0:
+        return 0.0
+    z_low, z_high = safe_float(zone.get("low"), entry), safe_float(zone.get("high"), entry)
+    buf = max(atr * 0.12, entry * 0.0005)
+    if side == "LONG":
+        cands = [z_low - buf]
+        if sweep and safe_float(sweep.get("extreme")) > 0:
+            cands.append(safe_float(sweep["extreme"]) - buf)
+        stop = min(cands)
+    elif side == "SHORT":
+        cands = [z_high + buf]
+        if sweep and safe_float(sweep.get("extreme")) > 0:
+            cands.append(safe_float(sweep["extreme"]) + buf)
+        stop = max(cands)
     else:
-        mode = "بدون مخالفت ساختار بالاتر"
-
-    trig_parts: List[str] = []
-    if lit_obj:
-        trig_parts.append("LIT (طعمه %s و بازگشت)" % fmt_price(float(lit_obj["inducement_level"])))
-    if sweep_obj:
-        trig_parts.append("سوئیپ %s در %s" % (sweep_obj["pool_type"], sweep_obj["tf"]))
-    if mss_obj:
-        trig_parts.append("MSS در %s" % mss_obj["tf"])
-    trig = " + ".join(trig_parts) if trig_parts else "همگرایی زون، S/R و فیبوناچی OTE"
-
-    sup_list = intel.get("supports") or []
-    res_list = intel.get("resistances") or []
-    sr_txt = ""
-    if sup_list or res_list:
-        s_str = fmt_price(sup_list[0]["price"]) if sup_list else "-"
-        r_str = fmt_price(res_list[0]["price"]) if res_list else "-"
-        sr_txt = " | حمایت نزدیک: %s | مقاومت نزدیک: %s" % (s_str, r_str)
-
-    diff_pct = (entry - price) / price * 100.0 if price > 0 else 0.0
-    if abs(diff_pct) <= 0.15:
-        how = "قیمت روی محدوده OTE/زون است؛ ورود با کندل تایید 5m."
-    else:
-        how = "سفارش لیمیت روی %s (%+.2f%%)؛ اگر قیمت قبل از رسیدن به ورود، TP1 را لمس کرد ستاپ باطل است." % (
-            fmt_price(entry), diff_pct)
-
-    btc_txt = {1: "هم‌جهت با BTC", -1: "خلاف BTC (فقط به‌خاطر Sweep+MSS مجاز شد)", 0: "BTC خنثی/نامشخص"}[btc_align]
-    return [
-        "ساختار: %s%s" % (htf, sr_txt),
-        "جهت: %s | %s | %s" % ("لانگ" if long else "شورت", mode, btc_txt),
-        "محرک: %s" % trig,
-        "ورود: %s%s. %s" % (entry_src, (" | " + ltf_tag) if ltf_tag else "", how),
-        "ابطال: بسته‌شدن کندل 15m %s %s" % ("زیر" if long else "بالای", fmt_price(sl)),
-        "مدیریت: در TP1 (%s: %s) ۵۰٪ ببندید و SL را روی ورود بگذارید؛ ۳۰٪ در TP2؛ بقیه تا TP3." % (
-            tp1_lbl, fmt_price(tp1)),
-    ]
+        return 0.0
+    return _round_price(stop)
 
 
-def build_balanced_plan(
-    D: Dict[str, Dict[str, Any]],
-    price: float,
-    prof: Dict[str, Any],
-    symbol: str = "",
-    ctx: Optional[Dict[str, Any]] = None,
-    why: Optional[List[str]] = None,
-    intel: Optional[Dict[str, Any]] = None,
-) -> Optional[Dict[str, Any]]:
-    ctx = ctx or {}
-    intel = intel or _build_chart_intel(D, price)
+def evaluate_risk(side: str, entry: float, stop: float, capital: float = CAPITAL_USDT, risk_pct: float = RISK_PCT) -> Dict[str, float]:
+    side = str(side).upper()
+    if entry <= 0 or stop <= 0 or side not in ("LONG", "SHORT"):
+        return {"stop_pct": 0.0, "risk_usdt": 0.0, "position_usdt": 0.0, "quantity": 0.0, "valid": 0.0}
+    valid = (side == "LONG" and stop < entry) or (side == "SHORT" and stop > entry)
+    if not valid:
+        return {"stop_pct": 0.0, "risk_usdt": 0.0, "position_usdt": 0.0, "quantity": 0.0, "valid": 0.0}
 
-    def no(msg: str) -> None:
-        if why is not None:
-            why.append(msg)
-        return None
-
-    if MIN_AVG_VOL_15M > 0 and prof.get("avg_vol_15m", 0.0) < MIN_AVG_VOL_15M:
-        return no("حجم معاملات کم")
-    if not _finite(price) or price <= 0:
-        return no("قیمت نامعتبر")
-
-    d15, d1, d4, d5 = D["15m"], D["1h"], D["4h"], D["5m"]
-    atr15 = d15["atr"]
-    leg = active_chart_leg(d1, 120) or active_chart_leg(d4, 120) or active_chart_leg(d15, 80)
-    if not leg:
-        hi_v = max(d15["cs"].h[-20:])
-        lo_v = min(d15["cs"].l[-20:])
-        diff = max(hi_v - lo_v, atr15)
-        leg = {"dir": "UP" if price >= (hi_v + lo_v) / 2 else "DOWN", "A": lo_v, "B": hi_v, "diff": diff, "tf": "15m"}
-
-    pd_ = premium_discount(D, price)
-    side = _candidate_side(D, pd_, intel)
-    if not side:
-        return no("ساختار موج یا فاز انباشت/توزیع برای ورود در این جهت آماده نیست")
-    if not _last_closed_candle_aligned(D, side):
-        return no("آخرین کندل بسته‌شده با جهت سیگنال هم‌راستا نیست")
-    long = side == "LONG"
-
-    pen = prof["sweep_pen_atr"]
-    buf_atr = prof["sl_buf_atr"]
-    sweep_obj = detect_sweep(d15, side, 24, pen) or detect_sweep(d5, side, 24, pen)
-    mss_obj = detect_displacement_mss(d15, side, sweep_obj) or detect_displacement_mss(d5, side, sweep_obj)
-    lit_obj = intel.get("lit_long") if long else intel.get("lit_short")
-    confluence = bool(sweep_obj and mss_obj)
-
-    counter = _is_opposed(d4["trend"], side) or _is_opposed(d1["trend"], side)
-    if counter and not confluence:
-        return no("خلاف روند 4H/1H و بدون Sweep+MSS کامل")
-    btc_align = btc_alignment(ctx, side, symbol)
-    if btc_align == -1 and not confluence:
-        return no("خلاف جهت BTC و بدون Sweep+MSS کامل")
-    pos = pd_["pos"] if pd_ else 50.0
-    pd_aligned = pos <= 50.0 if long else pos >= 50.0
-    if ((long and pos > 65.0) or ((not long) and pos < 35.0)) and not confluence:
-        return no("قیمت در ناحیه افراطی موج است و Sweep+MSS کامل ندارد")
-
-    zone = pick_ict_zone([d15, d5], side, price)
-    fib_pick = _fib_sniper_entry(D, side, price, zone)
-    fib_lvl: Optional[float] = None
-    fib_lbl: Optional[str] = None
-    fib_conf = False
-    if fib_pick:
-        fib_lvl, fib_lbl, fib_conf = fib_pick
-
-    trigger_ok = confluence or bool(zone and fib_conf) or (
-        bool(sweep_obj or mss_obj or lit_obj) and bool(zone or fib_pick)
-    )
-    if not trigger_ok:
-        return no("محرک چارت کامل نیست (LIT/Sweep/MSS یا همگرایی زون+فیبو دیده نشد)")
-
-    entry = price
-    entry_src = "قیمت بازار"
-    if fib_pick and fib_conf and fib_lvl is not None:
-        entry, entry_src = fib_lvl, "%s (همگرا با زون)" % fib_lbl
-    elif zone:
-        span = zone["top"] - zone["bottom"]
-        if zone["bottom"] <= price <= zone["top"]:
-            entry, entry_src = price, "داخل زون %s" % zone["kind"]
-        else:
-            cand = zone["top"] - 0.25 * span if long else zone["bottom"] + 0.25 * span
-            if (long and cand <= price) or ((not long) and cand >= price):
-                entry, entry_src = cand, "لبه زون %s [%s]" % (zone["kind"], zone["tf"])
-    elif lit_obj and _finite(lit_obj.get("inducement_level")):
-        lvl_lit = float(lit_obj["inducement_level"])
-        if (long and lvl_lit <= price) or ((not long) and lvl_lit >= price):
-            entry, entry_src = lvl_lit, "سطح LIT (%s)" % fmt_price(lvl_lit)
-    elif fib_pick and fib_lvl is not None:
-        entry, entry_src = fib_lvl, str(fib_lbl)
-    if (long and entry > price) or ((not long) and entry < price):
-        entry, entry_src = price, "قیمت بازار"
-
-    if lit_obj and fib_lbl:
-        model_tag = "LIT + %s" % fib_lbl
-    elif fib_conf and zone:
-        model_tag = "همگرایی %s + %s" % (fib_lbl, zone["kind"])
-    elif zone:
-        model_tag = "ICT %s" % zone["kind"]
-    elif fib_lbl:
-        model_tag = "نقطه‌زن فیبو OTE"
-    else:
-        model_tag = "ساختار"
-
-    min_dist = max(entry * max(MIN_STOP_PCT, 0.85) / 100.0, 0.90 * atr15, buf_atr * atr15)
-    sl = entry - min_dist if long else entry + min_dist
-    anchors: List[float] = []
-    if zone:
-        anchors.append(zone["bottom"] - buf_atr * atr15 if long else zone["top"] + buf_atr * atr15)
-    if sweep_obj:
-        anchors.append(sweep_obj["extreme"] - 0.25 * atr15 if long else sweep_obj["extreme"] + 0.25 * atr15)
-    if lit_obj and _finite(lit_obj.get("sweep_extreme")):
-        ext_lit = float(lit_obj["sweep_extreme"])
-        anchors.append(ext_lit - 0.25 * atr15 if long else ext_lit + 0.25 * atr15)
-    for a_ in anchors:
-        if long and a_ < entry:
-            sl = min(sl, a_)
-        elif (not long) and a_ > entry:
-            sl = max(sl, a_)
-
-    entry, sl, ltf_tag = ltf_refine_entry(D, side, entry, sl, price, prof)
-    if ltf_tag:
-        model_tag = "%s | %s" % (model_tag, ltf_tag)
-
-    if long and not (sl < entry and price > sl):
-        return no("قیمت از حد ضرر ساختاری عبور کرده")
-    if (not long) and not (sl > entry and price < sl):
-        return no("قیمت از حد ضرر ساختاری عبور کرده")
-
-    dist_pct = (entry - price) / price * 100.0
-    if abs(dist_pct) > MAX_ENTRY_DIST_PCT:
-        return no("نقطه ورود از قیمت دورتر از %.1f%% است" % MAX_ENTRY_DIST_PCT)
-
-    raw_risk = abs(sl - entry) / entry * 100.0
-    if raw_risk > MAX_STOP_PCT:
-        return no("حد ضرر ساختاری %.1f%% و بیش از سقف %.1f%% است" % (raw_risk, MAX_STOP_PCT))
-    risk_pct = max(MIN_STOP_PCT, raw_risk)
-    sl = entry * (1.0 - risk_pct / 100.0) if long else entry * (1.0 + risk_pct / 100.0)
-
-    cost = 2.0 * FEE_PCT
-    targets = _build_targets(D, side, entry, sl, leg)
-    if not targets:
-        sgn = 1.0 if long else -1.0
-        t1 = entry * (1.0 + sgn * max(0.90, 1.70 * risk_pct) / 100.0)
-        t2 = entry * (1.0 + sgn * max(1.45, 2.55 * risk_pct) / 100.0)
-        t3 = entry * (1.0 + sgn * max(2.15, 3.75 * risk_pct) / 100.0)
-        targets = [
-            ("هدف گام %s" % n_, t, (abs(t - entry) / entry * 100.0 - cost) / (risk_pct + cost))
-            for n_, t in (("۱", t1), ("۲", t2), ("۳", t3))
-        ]
-
-    tp1_lbl, tp1, rr1 = targets[0]
-    if rr1 < MIN_RR1_NET:
-        return no("RR خالص TP1 (%.2f) کمتر از حداقل %.2f است" % (rr1, MIN_RR1_NET))
-    tp2_lbl, tp2, rr2 = targets[1] if len(targets) > 1 else ("", None, None)
-    tp3_lbl, tp3, rr3 = targets[2] if len(targets) > 2 else ("", None, None)
-
-    book = fetch_book_ratio(symbol, price) if symbol else None
-    pillars = evaluate_five_pillars(
-        symbol, D, side, prof, ctx, sweep_obj, mss_obj, lit_obj, fib_lbl, fib_conf,
-        pd_aligned, dist_pct, risk_pct, rr1, rr2, book,
-    )
-    score = pillars["total_score"] - (4 if counter else 0)
-    grade = "A+" if score >= 85 else "A" if score >= 75 else "B" if score >= 65 else "C"
-
-    if abs(dist_pct) <= 0.15:
-        status = "ورود در محدوده OTE/زون؛ منتظر کندل تایید 5m"
-    else:
-        status = "منتظر رسیدن قیمت به محدوده %s (%+.2f%%)" % ("لانگ" if long else "شورت", dist_pct)
-
-    analysis = _build_analysis_lines(
-        D, side, price, entry, sl, entry_src, sweep_obj, mss_obj, lit_obj, intel, pd_,
-        counter, btc_align, ltf_tag, tp1_lbl, tp1,
-    )
-
+    stop_pct = abs(entry - stop) / entry * 100.0
+    risk_usdt = max(0.0, capital) * max(0.0, risk_pct) / 100.0
+    pos_usdt = min(risk_usdt / (stop_pct / 100.0), max(0.0, capital) * max(1.0, TARGET_LEVERAGE))
     return {
-        "side": side, "entry": entry, "entry_src": entry_src, "model_tag": model_tag,
-        "sl": sl, "risk_pct": risk_pct,
-        "tp1": tp1, "tp1_lbl": tp1_lbl, "rr1": rr1,
-        "tp2": tp2, "tp2_lbl": tp2_lbl, "rr2": rr2,
-        "tp3": tp3, "tp3_lbl": tp3_lbl, "rr3": rr3,
-        "dist_pct": dist_pct, "status": status, "analysis": analysis,
-        "confluence": confluence, "counter": counter, "sweep": sweep_obj,
-        "mss": mss_obj, "lit": lit_obj, "pillars": pillars, "score": score, "grade": grade,
+        "stop_pct": stop_pct,
+        "risk_usdt": risk_usdt,
+        "position_usdt": pos_usdt,
+        "quantity": pos_usdt / entry if entry > 0 else 0.0,
+        "valid": 1.0,
     }
 
 
-def fmt_price(p: float) -> str:
-    if p >= 1000:
-        return "%.2f" % p
-    if p >= 1:
-        return "%.4f" % p
-    if p >= 0.01:
-        return "%.5f" % p
-    return "%.8f" % p
+def calculate_targets(side: str, entry: float, stop: float) -> Dict[str, float]:
+    risk = abs(entry - stop)
+    if entry <= 0 or risk <= 0:
+        return {"tp1": 0.0, "tp2": 0.0, "tp3": 0.0}
+    mult = 1.0 if str(side).upper() == "LONG" else -1.0
+    return {
+        "tp1": _round_price(entry + mult * risk * 1.8),
+        "tp2": _round_price(entry + mult * risk * 2.5),
+        "tp3": _round_price(entry + mult * risk * 3.5),
+    }
 
 
-def local_now() -> str:
-    off = _env_float("TZ_OFFSET_HOURS", 3.5)
-    t = datetime.now(timezone.utc) + timedelta(hours=off)
-    sign = "+" if off >= 0 else "-"
-    hh, mm = int(abs(off)), int(round((abs(off) - int(abs(off))) * 60))
-    return t.strftime("%Y-%m-%d %H:%M") + " (UTC%s%02d:%02d)" % (sign, hh, mm)
-
-
-def _read_last_send_ts() -> float:
-    try:
-        with open(SEND_STATE_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return float(data.get("last_send_ts", 0.0) or 0.0)
-    except (OSError, ValueError, TypeError):
-        pass
-    return 0.0
-
-
-def _write_last_send_ts(ts: float) -> None:
-    try:
-        parent = os.path.dirname(SEND_STATE_FILE)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        with open(SEND_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump({"last_send_ts": ts}, f)
-    except OSError as e:
-        log.warning("could not write send state %s: %s", SEND_STATE_FILE, e)
-
-
-def _can_send_now(force: bool = False) -> Tuple[bool, float]:
-    if force or os.getenv("FORCE_SEND", "").strip().lower() in ("1", "true", "yes"):
-        return True, 0.0
-    if MIN_SEND_INTERVAL_SEC <= 0:
-        return True, 0.0
-    last_ts = _read_last_send_ts()
-    if last_ts <= 0:
-        return True, 0.0
-    elapsed = time.time() - last_ts
-    if elapsed >= MIN_SEND_INTERVAL_SEC:
-        return True, 0.0
-    return False, MIN_SEND_INTERVAL_SEC - elapsed
-
-
-def full_entry_block_fa(r: Dict[str, Any]) -> Optional[List[str]]:
-    p = r.get("plan")
-    if not p:
-        return None
-    side = p["side"]
-    entry, sl = p["entry"], p["sl"]
-    risk_pct = p["risk_pct"]
-    cost = 2.0 * FEE_PCT
-
-    lev = max(1.0, min(MAX_LEVERAGE, TARGET_LEVERAGE))
-    target_risk_usdt = CAPITAL_USDT * (max(0.05, RISK_PCT) / 100.0)
-    if p.get("counter"):
-        target_risk_usdt *= 0.5
-    effective_stop_pct = max(0.1, risk_pct + cost)
-    suggested_notional = target_risk_usdt / (effective_stop_pct / 100.0)
-    notional = min(suggested_notional, CAPITAL_USDT * lev)
-    margin = notional / lev
-    actual_risk_usdt = notional * (effective_stop_pct / 100.0)
-    actual_risk_pct = (actual_risk_usdt / CAPITAL_USDT) * 100.0 if CAPITAL_USDT > 0 else 0.0
-
-    how = "بازار" if abs(p["dist_pct"]) <= 0.15 else "لیمیت"
-    if p.get("confluence"):
-        badge = "🟢 Sweep + MSS"
-    elif p.get("lit"):
-        badge = "⚡ LIT"
-    elif p.get("sweep"):
-        badge = "🟡 %s" % p["sweep"]["pool_type"]
-    elif p.get("mss"):
-        badge = "🔵 MSS"
-    else:
-        badge = "⚪ زون/فیبو"
-    arrow = "🟩 LONG" if side == "LONG" else "🟥 SHORT"
-
-    pl = p["pillars"]
-    lines = [
-        "<b>%s</b> | %s (%s) | %s | امتیاز <b>%d/100 [%s]</b>"
-        % (html.escape(r["symbol"]), arrow, how, html.escape(badge), p["score"], p["grade"]),
-        "• قیمت: <code>%s</code> | ورود: <code>%s</code> (%+.2f%%)"
-        % (fmt_price(r["price"]), fmt_price(entry), p["dist_pct"]),
-        "• حد ضرر: <code>%s</code> (%.2f%%)" % (fmt_price(sl), risk_pct),
-    ]
-    for idx, (tp_key, lbl_key, rr_key) in enumerate(
-        [("tp1", "tp1_lbl", "rr1"), ("tp2", "tp2_lbl", "rr2"), ("tp3", "tp3_lbl", "rr3")], start=1
-    ):
-        val, ratio, lbl = p.get(tp_key), p.get(rr_key), p.get(lbl_key) or ""
-        if val is not None and ratio is not None:
-            lines.append("• TP%d [%s]: <code>%s</code> (RR خالص %.2f)" % (idx, html.escape(lbl), fmt_price(val), ratio))
-    lines.append(
-        "• اهرم %.0fx | حجم: <b>%.2f USDT</b> (مارجین %.2f) | ریسک: %.2f%% = %.2f USDT"
-        % (lev, notional, margin, actual_risk_pct, actual_risk_usdt)
-    )
-    lines.append(
-        "• ۵ محور: تکنیکال %.0f | بازار %.0f (%s) | فرصت %.0f | جریان %.0f (%s) | ریسک %.0f"
-        % (pl["tech"], pl["fund"], html.escape(pl["fund_txt"]), pl["opp"], pl["flow"],
-           html.escape(pl["flow_txt"]), pl["risk"])
-    )
-    lines.append("• مدل: %s" % html.escape(p["model_tag"]))
-    for ln in p["analysis"]:
-        lines.append("   ◦ %s" % html.escape(ln))
-    lines.append("• وضعیت: %s" % html.escape(p["status"]))
-    return lines
-
-
-_PILLAR_FA = {"tech": "تکنیکال", "fund": "بازار", "opp": "فرصت", "flow": "جریان", "risk": "ریسک"}
-
-
-def coin_analysis_fa(r: Dict[str, Any]) -> List[str]:
-    D = r["D"]
-    price = r["price"]
-    liq = r["liq"]
-    prof = r.get("prof", {})
-    intel = r.get("intel") or _build_chart_intel(D, price)
-    plan = r.get("plan")
-    why = r.get("why") or []
-    bias, strength, _ = _overview_bias(D, price)
-    pd_ = premium_discount(D, price)
-    pd_txt = "%s %.0f%%" % (pd_["zone"], pd_["pos"]) if pd_ else "نامشخص"
-    trend = "4H %s / 1H %s / 15m %s" % (
-        TREND_FA[D["4h"]["trend"]], TREND_FA[D["1h"]["trend"]], TREND_FA[D["15m"]["trend"]])
-
-    side = "LONG" if bias == "لانگ" else "SHORT" if bias == "شورت" else None
-    sw = None
-    if side:
-        pen = prof.get("sweep_pen_atr", 0.05)
-        sw = detect_sweep(D["15m"], side, 24, pen) or detect_sweep(D["5m"], side, 24, pen)
-
-    bsl, ssl = liq.get("bsl"), liq.get("ssl")
-    bsl_txt = (fmt_price(bsl) + ("(EQH)" if liq["eqh"] else "")) if bsl else "-"
-    ssl_txt = (fmt_price(ssl) + ("(EQL)" if liq["eql"] else "")) if ssl else "-"
-
-    sup_list = intel.get("supports") or []
-    res_list = intel.get("resistances") or []
-    sup_txt = fmt_price(sup_list[0]["price"]) if sup_list else "-"
-    res_txt = fmt_price(res_list[0]["price"]) if res_list else "-"
-    ph_txt = intel.get("phase15", {}).get("label") or "-"
-    fib = intel.get("fib1h") or intel.get("fib15")
-    fib_txt = (
-        "فیبو %s @ %s" % (fib["nearest_fib"], fmt_price(float(fib["nearest_fib_price"])))
-        if fib else "-"
-    )
-
-    if plan and plan["score"] >= MIN_SCORE:
-        verdict = "🎯 ستاپ تاییدشده %s | ورود %s | SL %s | TP1 %s | امتیاز %d (جزئیات بالا)" % (
-            plan["side"], fmt_price(plan["entry"]), fmt_price(plan["sl"]), fmt_price(plan["tp1"]), plan["score"])
-    elif plan:
-        pl = plan["pillars"]
-        weakest = min(_PILLAR_FA, key=lambda k: pl[k])
-        verdict = "👀 ستاپ %s ساخته شد ولی امتیاز %d زیر آستانه %.0f است (ضعیف‌ترین محور: %s %.0f/20)" % (
-            plan["side"], plan["score"], MIN_SCORE, _PILLAR_FA[weakest], pl[weakest])
-    elif why:
-        verdict = "⛔ ستاپ ندارد: %s" % "؛ ".join(why[:2])
-    else:
-        verdict = "⛔ ستاپ ندارد"
-
+def net_reward_risk(side: str, entry: float, stop: float, target: float) -> float:
+    if min(entry, stop, target) <= 0:
+        return 0.0
+    side = str(side).upper()
     if side == "LONG":
-        scen = "سناریوی لانگ: LIT/Sweep روی حمایت %s یا %s + MSS؛ هدف اول %s" % (sup_txt, fib_txt, bsl_txt)
+        gross_r, gross_risk = target - entry, entry - stop
     elif side == "SHORT":
-        scen = "سناریوی شورت: LIT/Sweep روی مقاومت %s یا %s + MSS؛ هدف اول %s" % (res_txt, fib_txt, ssl_txt)
+        gross_r, gross_risk = entry - target, stop - entry
     else:
-        scen = "خنثی: پایش حمایت %s و مقاومت %s در فاز %s" % (sup_txt, res_txt, ph_txt)
-    sw_txt = " | Sweep اخیر: %s" % sw["pool_type"] if sw else ""
-
-    return [
-        "",
-        "<b>%s</b> (%s) | %s (%s) | %s | %s | فاز: %s" % (
-            html.escape(r["symbol"]), fmt_price(price), bias, strength,
-            html.escape(trend), html.escape(pd_txt), html.escape(ph_txt)),
-        "• %s" % html.escape(verdict),
-        "• نوسان 15m: %.2f%%%s | S:%s / R:%s | %s | BSL %s / SSL %s" % (
-            prof.get("atr15_pct", 0.0), html.escape(sw_txt), sup_txt, res_txt,
-            html.escape(fib_txt), bsl_txt, ssl_txt),
-        "• %s" % html.escape(scen),
-    ]
+        return 0.0
+    if gross_r <= 0 or gross_risk <= 0:
+        return 0.0
+    cost = entry * (2.0 * FEE_PCT + 2.0 * SLIPPAGE_PCT) / 100.0
+    net_r, net_risk = gross_r - cost, gross_risk + cost
+    return net_r / net_risk if net_r > 0 and net_risk > 0 else 0.0
 
 
-def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]], ctx: Dict[str, Any]) -> str:
-    lev = max(1.0, min(MAX_LEVERAGE, TARGET_LEVERAGE))
-    if ctx.get("ok"):
-        btc_line = "BTC: 4H %s / 1H %s" % (TREND_FA[ctx["btc_4h"]], TREND_FA[ctx["btc_1h"]])
-    else:
-        btc_line = "BTC: نامشخص"
+def _safe_engine_call(func, d, *args, **kwargs):
+    try:
+        return func(d, *args, **kwargs)
+    except Exception as exc:
+        log.debug("Engine %s failed on %s: %s", getattr(func, "__name__", "?"), d.get("name", "?"), exc)
+        return None
+
+
+def _score_setup(
+    side: str,
+    d4h: Dict[str, Any],
+    d1h: Dict[str, Any],
+    d15: Dict[str, Any],
+    sweep: Dict[str, Any],
+    mss: Dict[str, Any],
+    zone: Dict[str, Any],
+    book_ratio: Optional[float] = None,
+) -> Tuple[int, List[str]]:
+    score, reasons = 0, []
+    t4, t1 = _trend_label(d4h), _trend_label(d1h)
+    aligned = ("BULL", "UP", "LONG") if side == "LONG" else ("BEAR", "DOWN", "SHORT")
+
+    if any(x in t4 for x in aligned):
+        score += 15
+        reasons.append("روند 4h هم‌جهت")
+    if any(x in t1 for x in aligned):
+        score += 15
+        reasons.append("روند 1h هم‌جهت")
+    if sweep:
+        score += 15
+        reasons.append("Sweep تاییدشده")
+    if mss:
+        score += 20
+        reasons.append("MSS + Displacement")
+    if zone.get("kind") == "FVG":
+        score += 12
+        reasons.append("FVG معتبر")
+    elif zone.get("kind") == "OB":
+        score += 9
+        reasons.append("OB معتبر")
+
+    pd_zone = str(premium_discount(d15).get("zone", "")).lower()
+    if (side == "LONG" and pd_zone == "discount") or (side == "SHORT" and pd_zone == "premium"):
+        score += 8
+        reasons.append(f"ناحیه {pd_zone}")
+
+    if book_ratio is not None:
+        r = safe_float(book_ratio, 1.0)
+        if (side == "LONG" and r > 1.15) or (side == "SHORT" and r < 0.87):
+            score += 5
+            reasons.append("برتری دفتر سفارش")
+
+    if safe_float(mss.get("body_atr"), 0.0) >= 1.0:
+        score += 5
+        reasons.append("بدنه قوی >= 1 ATR")
+
+    return int(clamp(score, 0, 100)), reasons
+
+
+def analyze_symbol_full(
+    symbol: str,
+    drop_stats: Optional[Dict[str, int]] = None,
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    def _drop(reason: str) -> None:
+        if drop_stats is not None:
+            drop_stats[reason] = drop_stats.get(reason, 0) + 1
+
+    sym = normalize_symbol(symbol)
+    diag: Dict[str, Any] = {
+        "symbol": sym,
+        "status": "REJECTED",
+        "reason": "نامشخص",
+        "price": 0.0,
+        "trend_4h": "UNKNOWN",
+        "trend_1h": "UNKNOWN",
+        "trend_5m": "UNKNOWN",
+        "atr_pct": 0.0,
+        "pd_zone": "unknown",
+        "sweep": None,
+        "mss": None,
+        "zone": None,
+        "dist_pct": None,
+        "score": 0,
+    }
+
+    try:
+        frames = {tf: build_tf(fetch_klines(sym, tf, size=180), tf) for tf in ("4h", "1h", "15m", "5m")}
+        d4h, d1h, d15, d5 = frames["4h"], frames["1h"], frames["15m"], frames["5m"]
+
+        price = fetch_price(sym)
+        if price is None or price <= 0:
+            price = safe_float(d5.get("close"), 0.0)
+        diag["price"] = _round_price(price)
+
+        t4, t1, t5 = _trend_label(d4h), _trend_label(d1h), _trend_label(d5)
+        diag["trend_4h"], diag["trend_1h"], diag["trend_5m"] = t4, t1, t5
+
+        vol = coin_volatility_profile(sym, d15)
+        diag["atr_pct"] = round(safe_float(vol.get("atr_pct")), 2)
+        diag["pd_zone"] = str(premium_discount(d15).get("zone", "unknown"))
+
+        if price <= 0:
+            _drop("no_price")
+            diag["reason"] = "عدم دریافت قیمت"
+            return None, diag
+
+        bull4 = any(x in t4 for x in ("BULL", "UP", "LONG"))
+        bear4 = any(x in t4 for x in ("BEAR", "DOWN", "SHORT"))
+        bull1 = any(x in t1 for x in ("BULL", "UP", "LONG"))
+        bear1 = any(x in t1 for x in ("BEAR", "DOWN", "SHORT"))
+
+        if bull4 and bull1:
+            side = "LONG"
+        elif bear4 and bear1:
+            side = "SHORT"
+        else:
+            _drop("trend_mismatch")
+            diag["reason"] = f"عدم هم‌جهتی 4h/1h ({t4}/{t1})"
+            return None, diag
+
+        sweep = detect_sweep(d15, side, lookback=8, pen_atr=vol["sweep_pen_atr"])
+        diag["sweep"] = sweep
+        if not sweep:
+            _drop("no_sweep")
+            diag["reason"] = f"Sweep برای {side} پیدا نشد"
+            return None, diag
+
+        mss = detect_displacement_mss(d15, side, sweep)
+        diag["mss"] = mss
+        if not mss:
+            _drop("no_mss")
+            diag["reason"] = "MSS/Displacement تایید نشد"
+            return None, diag
+
+        zone = pick_ict_zone(d15, side, price=price, mss=mss)
+        diag["zone"] = zone
+        if not zone or safe_float(zone.get("mid")) <= 0:
+            _drop("no_zone")
+            diag["reason"] = "FVG/OB معتبر پیدا نشد"
+            return None, diag
+
+        entry = safe_float(zone.get("mid"))
+        dist_pct = _percent_change(entry, price)
+        diag["dist_pct"] = round(dist_pct, 2)
+        if dist_pct > MAX_ENTRY_DIST_PCT:
+            _drop("dist_filter")
+            diag["status"] = "WATCHLIST"
+            diag["reason"] = f"فاصله تا ورود {dist_pct:.2f}% > {MAX_ENTRY_DIST_PCT}%"
+            return None, diag
+
+        stop = structural_stop(side, entry, zone, sweep=sweep, atr=safe_float(d15.get("atr")))
+        stop_pct = _percent_change(entry, stop)
+        if stop <= 0 or stop_pct < MIN_STOP_PCT or stop_pct > MAX_STOP_PCT:
+            _drop("stop_filter")
+            diag["status"] = "WATCHLIST"
+            diag["reason"] = f"حد ضرر {stop_pct:.2f}% خارج از بازه"
+            return None, diag
+        if (side == "LONG" and stop >= entry) or (side == "SHORT" and stop <= entry):
+            _drop("stop_filter")
+            diag["reason"] = "حد ضرر نامعتبر"
+            return None, diag
+
+        targets = calculate_targets(side, entry, stop)
+        rr1 = net_reward_risk(side, entry, stop, targets["tp1"])
+        if rr1 < MIN_RR1_NET:
+            _drop("rr_filter")
+            diag["status"] = "WATCHLIST"
+            diag["reason"] = f"RR خالص {rr1:.2f} < {MIN_RR1_NET}"
+            return None, diag
+
+        book_ratio = fetch_book_ratio(sym, price)
+        score, reasons = _score_setup(side, d4h, d1h, d15, sweep, mss, zone, book_ratio=book_ratio)
+        opp5 = (side == "LONG" and any(x in t5 for x in ("BEAR", "DOWN", "SHORT"))) or (
+            side == "SHORT" and any(x in t5 for x in ("BULL", "UP", "LONG"))
+        )
+        if opp5:
+            score -= 8
+            reasons.append("هشدار: روند 5m مخالف")
+
+        diag["score"] = int(clamp(score, 0, 100))
+        risk = evaluate_risk(side, entry, stop, capital=CAPITAL_USDT, risk_pct=RISK_PCT)
+        if not risk.get("valid"):
+            _drop("risk_filter")
+            diag["reason"] = "محاسبه ریسک نامعتبر"
+            return None, diag
+
+        if score < MIN_SCORE:
+            _drop("score_filter")
+            diag["status"] = "WATCHLIST"
+            diag["reason"] = f"امتیاز {diag['score']}/{int(MIN_SCORE)}"
+            return None, diag
+
+        structure = _safe_engine_call(detect_key_sr_levels, d1h) or {}
+        fib = _safe_engine_call(compute_fib_levels, d1h) or {}
+        lit = _safe_engine_call(detect_lit_setup, d15, side) or {}
+        phase_raw = _safe_engine_call(detect_market_phase, d1h)
+        phase = (
+            str(phase_raw.get("phase") or phase_raw.get("name") or "UNKNOWN")
+            if isinstance(phase_raw, dict)
+            else str(phase_raw or "UNKNOWN")
+        )
+
+        setup = {
+            "symbol": sym, "side": side, "signal": side, "score": diag["score"],
+            "reasons": reasons, "price": _round_price(price), "entry": _round_price(entry),
+            "entry_low": _round_price(safe_float(zone.get("low"), entry)),
+            "entry_high": _round_price(safe_float(zone.get("high"), entry)),
+            "stop": _round_price(stop), "sl": _round_price(stop),
+            "tp1": targets["tp1"], "tp2": targets["tp2"], "tp3": targets["tp3"],
+            "rr1_net": round(rr1, 2), "stop_pct": round(stop_pct, 3),
+            "entry_distance_pct": round(dist_pct, 3),
+            "risk_usdt": round(risk["risk_usdt"], 2),
+            "position_usdt": round(risk["position_usdt"], 2),
+            "quantity": risk["quantity"],
+            "leverage": min(TARGET_LEVERAGE, MAX_LEVERAGE),
+            "timeframe": "15m", "trend_4h": t4, "trend_1h": t1, "trend_5m": t5,
+            "market_phase": phase, "zone": zone, "sweep": sweep, "mss": mss,
+            "book_ratio": book_ratio, "volatility": vol,
+            "structure": structure, "fib": fib, "lit_setup": lit,
+            "analyzed_at": local_now(),
+        }
+        diag["status"] = "ENTRY"
+        diag["reason"] = f"ستاپ معتبر {side} (امتیاز {diag['score']})"
+        return setup, diag
+
+    except ScanError as exc:
+        _drop("scan_error")
+        diag["reason"] = f"خطای داده: {exc}"
+        return None, diag
+    except Exception:
+        _drop("exception")
+        diag["reason"] = "خطای غیرمنتظره"
+        return None, diag
+
+
+def analyze_symbol(
+    symbol: str,
+    drop_stats: Optional[Dict[str, int]] = None,
+) -> Optional[Dict[str, Any]]:
+    """سازگاری با watchlist_memory_scanner و نسخه‌های قبلی."""
+    setup, _ = analyze_symbol_full(symbol, drop_stats=drop_stats)
+    return setup
+
+
+def scan_symbols_full(
+    symbols: List[str],
+    limit: int = MAX_SETUPS_IN_REPORT,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, int]]:
+    signals: List[Dict[str, Any]] = []
+    diagnostics: List[Dict[str, Any]] = []
+    drop_stats: Dict[str, int] = {}
+    seen: Set[str] = set()
+
+    for raw in symbols:
+        sym = normalize_symbol(raw)
+        if not sym or sym in seen:
+            continue
+        seen.add(sym)
+        setup, diag = analyze_symbol_full(sym, drop_stats=drop_stats)
+        diagnostics.append(diag)
+        if setup:
+            signals.append(setup)
+
+    signals.sort(key=lambda x: (safe_float(x.get("score")), safe_float(x.get("rr1_net"))), reverse=True)
+    return signals[: max(1, int(limit))], diagnostics, drop_stats
+
+
+# ============================================================
+# REPORTS, TELEGRAM & CLI
+# ============================================================
+
+def split_telegram_blocks(blocks: List[str], limit: int = MAX_TELEGRAM_LENGTH) -> List[str]:
+    limit = max(500, int(limit))
+    messages, current = [], ""
+    for raw_block in blocks:
+        block = str(raw_block or "").strip()
+        if not block:
+            continue
+        pieces = []
+        while len(block) > limit:
+            cut = block.rfind("\n", 0, limit)
+            if cut < limit // 2:
+                cut = block.rfind(" ", 0, limit)
+            if cut < limit // 2:
+                cut = limit
+            pieces.append(block[:cut].strip())
+            block = block[cut:].strip()
+        if block:
+            pieces.append(block)
+        for piece in pieces:
+            candidate = piece if not current else current + "\n\n" + piece
+            if len(candidate) <= limit:
+                current = candidate
+            else:
+                if current:
+                    messages.append(current)
+                current = piece
+    if current:
+        messages.append(current)
+    return messages
+
+
+def split_message(report: str, limit: int = MAX_TELEGRAM_LENGTH) -> List[str]:
+    return split_telegram_blocks(str(report or "").split("\n\n"), limit=limit)
+
+
+def _format_signal(signal: Dict[str, Any], number: int) -> str:
+    side = str(signal.get("side", "?")).upper()
+    emoji = "🟢" if side == "LONG" else "🔴"
+    zone = signal.get("zone") or {}
+    sweep = signal.get("sweep") or {}
+    mss = signal.get("mss") or {}
+
     lines = [
-        "📊 <b>تحلیل حرفه‌ای سبک LIT + MSS + فیبو OTE (5m/15m/1H/4H)</b> — %s" % local_now(),
-        "%s | %s | اهرم %.0fx | ارسال هر %.0f ساعت | آستانه امتیاز %.0f"
-        % (current_session_fa(), btc_line, lev, SEND_EVERY_HOURS, MIN_SCORE),
+        f"{number}) {emoji} {signal['symbol']} — {side} | امتیاز: {signal['score']}/100",
+        f"قیمت: {fmt_price(signal['price'])} | ورود: {fmt_price(signal['entry_low'])} تا {fmt_price(signal['entry_high'])} (میانه {fmt_price(signal['entry'])})",
+        f"حد ضرر: {fmt_price(signal['stop'])} ({signal['stop_pct']}٪) | فاصله ورود: {signal['entry_distance_pct']}٪",
+        f"اهداف: TP1={fmt_price(signal['tp1'])} | TP2={fmt_price(signal['tp2'])} | TP3={fmt_price(signal['tp3'])} | RR1 خالص: {signal['rr1_net']}",
+        f"ریسک: {signal['risk_usdt']} USDT | حجم: {signal['position_usdt']} USDT | اهرم: {signal['leverage']}x",
+        f"روند 4h/1h/5m: {signal['trend_4h']}/{signal['trend_1h']}/{signal['trend_5m']} | فاز: {signal['market_phase']}",
+        f"ناحیه: {zone.get('kind', '-')} ({zone.get('tf', '-')}) | Sweep: {sweep.get('pool_type', '-')} @ {fmt_price(sweep.get('level', 0))} | MSS: {safe_float(mss.get('body_atr')):.2f} ATR",
     ]
-    setups: List[Tuple[int, float, List[str]]] = []
-    for r in results:
-        p = r.get("plan")
-        if p and p["score"] >= MIN_SCORE:
-            block = full_entry_block_fa(r)
-            if block:
-                setups.append((p["score"], p["rr1"], block))
-    setups.sort(key=lambda x: (-x[0], -x[1]))
-    shown = setups[:MAX_SETUPS_IN_REPORT]
-
-    lines.append("ارزهای بررسی‌شده: %d | ستاپ تاییدشده: %d" % (len(results), len(shown)))
-    if shown:
-        lines.append("")
-        lines.append("🎯 <b>برترین ستاپ‌ها (به ترتیب امتیاز)</b>")
-        for _, _, block in shown:
-            lines.append("")
-            lines.extend(block)
-    else:
-        lines.append("")
-        lines.append("⏸ ستاپ تمیز با همگرایی LIT/MSS/OTE روی چارت شکل نگرفته؛ صبر برای تکمیل ساختار منطقی‌تر است.")
-
-    lines.append("")
-    lines.append("🧭 <b>تحلیل تک‌تک ارزها</b>")
-    for r in results:
-        try:
-            lines.extend(coin_analysis_fa(r))
-        except Exception:
-            lines.append("%s: خطا در تحلیل" % html.escape(r["symbol"]))
-
-    for sym, err in errors:
-        lines.append("❗ %s: %s" % (html.escape(sym), html.escape(err[:120])))
-    lines.append("")
-    lines.append("⚠️ تحلیل آموزشی است، نه توصیه مالی. ریسک هر معامله را به %.1f%% سرمایه محدود کنید." % RISK_PCT)
+    if signal.get("reasons"):
+        lines.append("دلایل: " + "، ".join(signal["reasons"]))
     return "\n".join(lines)
 
 
-def analyze_symbol(symbol: str, ctx: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    C = {tf: fetch_klines(symbol, tf) for tf in ("4h", "1h", "15m", "5m")}
-    price = fetch_price(symbol) or C["5m"].c[-1]
-    D: Dict[str, Any] = {tf: build_tf(C[tf], tf) for tf in ("4h", "1h", "15m", "5m")}
-
-    last_close = D["5m"]["close"]
-    if abs(price - last_close) / last_close > 0.02:
-        price = last_close
-    prof = coin_volatility_profile(D, price)
-    intel = _build_chart_intel(D, price)
-    why: List[str] = []
-    plan = build_balanced_plan(D, price, prof, symbol=symbol, ctx=ctx, why=why, intel=intel)
-    liq = ict_liquidity_pools(D["15m"], price)
-    return {
-        "symbol": symbol, "price": price, "D": D, "plan": plan,
-        "liq": liq, "prof": prof, "intel": intel, "why": why,
-    }
+def _format_diag_row(d: Dict[str, Any], idx: int) -> str:
+    sw = "Sw✓" if d.get("sweep") else "Sw✗"
+    ms = "MSS✓" if d.get("mss") else "MSS✗"
+    zk = (d.get("zone") or {}).get("kind", "-")
+    dist = f"{d['dist_pct']}%" if d.get("dist_pct") is not None else "-"
+    badge = "✅" if d["status"] == "ENTRY" else ("👀" if d["status"] == "WATCHLIST" else "•")
+    return (
+        f"{idx:02d}. {badge} {d['symbol']} | {fmt_price(d['price'])} | "
+        f"{d['trend_4h']}/{d['trend_1h']}/{d['trend_5m']} | ATR {d['atr_pct']}% | {d['pd_zone']} | "
+        f"{sw} {ms} {zk} (dist {dist}) | {d['reason']}"
+    )
 
 
-def to_plain(text: str) -> str:
-    return html.unescape(re.sub(r"<[^>]+>", "", text))
+def build_report(
+    signals: List[Dict[str, Any]],
+    scanned_count: Optional[int] = None,
+    diagnostics: Optional[List[Dict[str, Any]]] = None,
+    drop_stats: Optional[Dict[str, int]] = None,
+) -> str:
+    lines = [
+        "📊 LBank AI Market Scanner (v13.4)",
+        f"زمان گزارش: {local_now()}",
+        f"ستاپ معتبر (ENTRY): {len(signals)}",
+    ]
+    if scanned_count is not None:
+        lines.append(f"نمادهای بررسی‌شده: {scanned_count}")
+    lines.extend([
+        "⚠️ تحلیل صرفاً پایش بازار است (داده اسپات ال‌بنک)؛ بدون ثبت سفارش.",
+        "=" * 34,
+        "",
+        "🎯 بخش اول — ستاپ‌های تاییدشده:",
+    ])
+
+    if not signals:
+        lines.append("در این دور ستاپ ENTRY با همه شرط‌ها پیدا نشد.")
+    else:
+        for i, s in enumerate(signals, 1):
+            lines.append(_format_signal(s, i))
+            lines.append("")
+
+    if drop_stats:
+        stats_str = "، ".join(f"{k}: {v}" for k, v in sorted(drop_stats.items()))
+        lines.extend(["", f"📉 خلاصه گلوگاه‌ها: {stats_str}"])
+
+    if diagnostics:
+        lines.extend(["", "🔎 بخش دوم — کالبدشکافی کامل همه نمادها:"])
+        for i, d in enumerate(diagnostics, 1):
+            lines.append(_format_diag_row(d, i))
+
+    return "\n".join(lines).strip() + "\n"
 
 
-def write_report_file(parts: List[str]) -> None:
-    path = os.getenv("REPORT_FILE", "report.txt")
-    try:
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("\n\n".join(parts).strip() + "\n")
-    except OSError as e:
-        log.warning("could not write %s: %s", path, e)
+def write_report_file(report: str, path: Optional[str] = None) -> str:
+    out_path = path or REPORT_FILE
+    os.makedirs(os.path.dirname(os.path.abspath(out_path)), exist_ok=True)
+    with open(out_path, "w", encoding="utf-8") as f:
+        f.write(str(report or "").rstrip() + "\n")
+    log.info("Report saved: %s", out_path)
+    return out_path
 
 
-def split_message(text: str, limit: int = 3800) -> List[str]:
-    chunks: List[str] = []
-    cur = ""
-    for line in text.split("\n"):
-        while len(line) > limit:
-            if cur:
-                chunks.append(cur)
-                cur = ""
-            chunks.append(line[:limit])
-            line = line[limit:]
-        if len(cur) + len(line) + 1 > limit:
-            chunks.append(cur)
-            cur = line
-        else:
-            cur = cur + "\n" + line if cur else line
-    if cur:
-        chunks.append(cur)
-    return chunks
-
-
-def send_telegram(text: str) -> bool:
-    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    chat = os.getenv("TELEGRAM_CHAT_ID", "").strip()
-    if not token or not chat:
-        log.warning("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is missing")
-        print(text)
+def send_telegram(message: str, chat_id: Optional[str] = None, token: Optional[str] = None) -> bool:
+    bot_token = token or TELEGRAM_BOT_TOKEN
+    target_chat = chat_id or TELEGRAM_CHAT_ID
+    if not bot_token or not target_chat:
+        log.warning("Telegram credentials are not configured; message not sent.")
         return False
-    ok = True
-    url = "https://api.telegram.org/bot%s/sendMessage" % token
-    for idx, chunk in enumerate(split_message(text), start=1):
-        try:
-            resp = http_json(
-                url,
-                body={"chat_id": chat, "text": chunk, "parse_mode": "HTML", "disable_web_page_preview": True},
-            )
-            if not isinstance(resp, dict) or not resp.get("ok"):
-                log.error("telegram chunk %d failed: %s", idx, resp)
-                ok = False
-            else:
-                log.info("telegram chunk %d sent successfully", idx)
-        except ScanError as e:
-            log.error("telegram chunk %d error: %s", idx, e)
-            ok = False
-    return ok
 
+    url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
+    chunks = split_message(str(message or ""))
+    if not chunks:
+        return False
 
-def _seconds_until_next_slot(every_hours: float) -> float:
-    period = max(60.0, every_hours * 3600.0)
-    now = time.time()
-    rem = period - (now % period)
-    return rem if rem > 5.0 else period
-
-
-def run_once(args: argparse.Namespace) -> int:
-    symbols = [normalize_symbol(s) for s in args.symbols.split(",") if s.strip()]
-    symbols = list(dict.fromkeys(symbols))
-    if not symbols:
-        return 2
-
-    results: List[Dict[str, Any]] = []
-    errors: List[Tuple[str, str]] = []
-    pairs = fetch_pairs()
-    if pairs:
-        for sym in [x for x in symbols if x.lower() not in pairs]:
-            errors.append((sym, "جفت‌ارز در LBank پیدا نشد"))
-        symbols = [x for x in symbols if x.lower() in pairs]
-
-    ctx = market_context()
-    for sym in symbols:
-        try:
-            results.append(analyze_symbol(sym, ctx))
-        except ScanError as e:
-            errors.append((sym, str(e)))
-        except Exception as e:
-            log.exception("%s: unexpected error", sym)
-            errors.append((sym, "unexpected error: %s" % e))
-
-    outbox: List[str] = []
-    can_send, rem_sec = _can_send_now(force=args.force_send)
-
-    def send(t: str) -> bool:
-        outbox.append(to_plain(t))
-        if args.dry_run:
-            print(t)
-            return True
-        if not ALLOW_DIRECT_TELEGRAM:
-            log.info("direct telegram send from scanner disabled; report written for workflow")
-            return False
-        if not can_send:
-            log.info("skipping telegram send; %.0fs remaining until next slot", rem_sec)
-            return False
-        sent = send_telegram(t)
-        if sent:
-            _write_last_send_ts(time.time())
-        return sent
-
-    if not results:
-        send(
-            "❗ <b>اسکن ناموفق بود</b>\n"
-            + "\n".join("%s: %s" % (html.escape(s), html.escape(e[:150])) for s, e in errors)
+    for chunk in chunks:
+        payload = urllib.parse.urlencode({
+            "chat_id": target_chat,
+            "text": chunk,
+            "disable_web_page_preview": "true",
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=payload,
+            headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "LBank-AI-Scanner/13.4"},
+            method="POST",
         )
-        write_report_file(outbox)
-        return 1
+        try:
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                res = json.loads(resp.read().decode("utf-8", errors="replace"))
+            if not res.get("ok"):
+                log.error("Telegram API rejected message: %s", res)
+                return False
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError) as exc:
+            log.error("Telegram send failed: %s", exc)
+            return False
+        time.sleep(0.4)
 
-    ok = send(format_report(results, errors, ctx))
-    write_report_file(outbox)
-    if ALLOW_DIRECT_TELEGRAM and not args.dry_run and can_send and not ok:
-        log.error("telegram send failed")
-        return 3
-    return 0
+    log.info("Telegram report sent successfully.")
+    return True
+
+
+def _load_send_state() -> Dict[str, Any]:
+    try:
+        with open(SEND_STATE_FILE, "r", encoding="utf-8") as f:
+            st = json.load(f)
+        return st if isinstance(st, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _save_send_state(timestamp: Optional[float] = None) -> None:
+    try:
+        with open(SEND_STATE_FILE, "w", encoding="utf-8") as f:
+            json.dump({"last_sent": timestamp or time.time()}, f)
+    except OSError as exc:
+        log.warning("Could not save Telegram send state: %s", exc)
+
+
+def telegram_send_allowed(force: bool = False) -> bool:
+    if force:
+        return True
+    last_sent = safe_float(_load_send_state().get("last_sent"), 0.0)
+    return time.time() - last_sent >= max(0.0, SEND_EVERY_HOURS) * 3600
+
+
+def get_scan_symbols() -> List[str]:
+    source = SCAN_SYMBOLS_ENV.strip() or DEFAULT_SYMBOLS_LIST
+    if source:
+        raw_syms = source.replace(";", ",").split(",")
+        syms = [normalize_symbol(x) for x in raw_syms if normalize_symbol(x)]
+        if syms:
+            return list(dict.fromkeys(syms))
+    pairs = fetch_pairs() or set()
+    syms = [normalize_symbol(x) for x in pairs if normalize_symbol(x).endswith("USDT")]
+    return list(dict.fromkeys(syms))[:100]
+
+
+def run_once(
+    symbols: Optional[List[str]] = None,
+    force_telegram: bool = False,
+    send_report: bool = True,
+) -> str:
+    if NEWS_PAUSE:
+        log.info("NEWS_PAUSE is active; skipping scan.")
+        report = build_report([], scanned_count=0)
+        write_report_file(report)
+        return report
+
+    scan_list = symbols if symbols is not None else get_scan_symbols()
+    scan_list = list(dict.fromkeys(normalize_symbol(s) for s in scan_list if normalize_symbol(s)))
+
+    if not scan_list:
+        report = build_report([], scanned_count=0)
+        write_report_file(report)
+        return report
+
+    log.info("Starting scan of %d symbols.", len(scan_list))
+    signals, diagnostics, drop_stats = scan_symbols_full(scan_list, limit=MAX_SETUPS_IN_REPORT)
+    report = build_report(
+        signals,
+        scanned_count=len(scan_list),
+        diagnostics=diagnostics,
+        drop_stats=drop_stats,
+    )
+    write_report_file(report)
+
+    if send_report:
+        if telegram_send_allowed(force=force_telegram):
+            if send_telegram(report):
+                _save_send_state()
+        else:
+            log.info("Telegram report skipped: send interval has not elapsed.")
+
+    log.info("Scan completed. Valid setups: %d / %d | drops: %s", len(signals), len(scan_list), drop_stats)
+    return report
 
 
 def main(argv: Optional[List[str]] = None) -> int:
-    ap = argparse.ArgumentParser(description="LIT + MSS + Fib OTE scanner")
-    ap.add_argument("--symbols", default=os.getenv("SYMBOLS", DEFAULT_SYMBOLS))
-    ap.add_argument("--dry-run", action="store_true")
-    ap.add_argument("--force-send", action="store_true", help="Send immediately and update schedule state")
-    ap.add_argument("--loop", action="store_true", help="Align with exact SEND_EVERY_HOURS clock slots")
-    ap.add_argument("-v", "--verbose", action="store_true")
-    args = ap.parse_args(argv)
+    parser = argparse.ArgumentParser(description="LBank AI Market Scanner — analysis only")
+    parser.add_argument("--symbols", type=str, default="", help="نمادها با کاما جدا شوند")
+    parser.add_argument("--no-telegram", action="store_true", help="عدم ارسال به تلگرام")
+    parser.add_argument("--force-telegram", action="store_true", help="نادیده گرفتن فاصله زمانی تلگرام")
+    parser.add_argument("--verbose", action="store_true", help="فعال کردن لاگ Debug")
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-    )
-    if not args.loop:
-        return run_once(args)
+    args = parser.parse_args(argv)
+    configure_logging(args.verbose)
 
-    first = True
-    while True:
-        if not first:
-            sleep_sec = _seconds_until_next_slot(SEND_EVERY_HOURS)
-            log.info("sleeping %.0fs until next scheduled %gh slot", sleep_sec, SEND_EVERY_HOURS)
-            time.sleep(sleep_sec)
-        first = False
-        try:
-            run_once(args)
-        except Exception:
-            log.exception("scan run failed")
+    symbols = None
+    if args.symbols.strip():
+        symbols = [
+            normalize_symbol(x)
+            for x in args.symbols.replace(";", ",").split(",")
+            if normalize_symbol(x)
+        ]
+
+    try:
+        report = run_once(
+            symbols=symbols,
+            force_telegram=args.force_telegram,
+            send_report=not args.no_telegram,
+        )
+        print(report)
+        return 0
+    except KeyboardInterrupt:
+        log.warning("Scan interrupted by user.")
+        return 130
+    except Exception:
+        log.exception("Scanner execution failed.")
+        return 1
 
 
 if __name__ == "__main__":
-    try:
-        sys.exit(main())
-    except KeyboardInterrupt:
-        sys.exit(130)
+    raise SystemExit(main())
