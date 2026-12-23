@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-watchlist_memory_scanner.py  (v5.1 - patched)
+watchlist_memory_scanner.py  (v5.2 - spot fallback + memory preservation)
 
 Analysis-only stateful watchlist scanner (NO order execution).
 """
@@ -33,6 +33,8 @@ from signal_scanner import (
     coin_volatility_profile,
     detect_displacement_mss,
     detect_sweep,
+    fetch_klines,
+    fetch_price,
     fmt_price,
     local_now,
     normalize_symbol,
@@ -202,7 +204,7 @@ def fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Cand
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/5.1"})
+            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/5.2"})
             with urllib.request.urlopen(req, timeout=10.0) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             rows_raw = payload.get("data") if isinstance(payload, dict) else payload
@@ -224,12 +226,34 @@ def fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Cand
                 rows.pop()
             if len(rows) >= 80:
                 return Candles(rows)
-        except (urllib.error.URLError, TimeoutError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        except Exception as exc:
+            log.debug("futures kline failed %s %s (%s): %s", symbol, tf, url, exc)
             continue
     return None
 
 
 def _fallback_from_base_scanner(symbol: str) -> Dict[str, Any]:
+    candles_map: Dict[str, Candles] = {}
+    for tf in ("4h", "1h", "15m", "5m"):
+        try:
+            candles_map[tf] = fetch_klines(symbol, tf, size=180)
+        except Exception as exc:
+            log.debug("spot fallback kline failed %s %s: %s", symbol, tf, exc)
+
+    if len(candles_map) >= 3:
+        D = {tf: build_tf(cs, tf) for tf, cs in candles_map.items()}
+        price = fetch_price(symbol) or float(D.get("5m", D["15m"])["close"])
+        ref = D.get("15m") or next(iter(D.values()))
+        prof = coin_volatility_profile(symbol, ref)
+        return {
+            "symbol": symbol,
+            "price": price,
+            "D": D,
+            "plan": None,
+            "prof": prof,
+            "source": "اسپات LBank (fallback)",
+        }
+
     base = analyze_symbol(symbol) or {}
     price = float(base.get("price") or 0.0)
     return {
@@ -247,6 +271,7 @@ def _analyze_with_futures_preference(symbol: str) -> Dict[str, Any]:
         tf: fetch_futures_klines(symbol, tf) for tf in ("4h", "1h", "15m", "5m")
     }
     if not all(f_candles.values()):
+        log.debug("futures candles incomplete for %s; falling back to spot", symbol)
         return _fallback_from_base_scanner(symbol)
 
     D = {tf: build_tf(f_candles[tf], tf) for tf in ("4h", "1h", "15m", "5m") if f_candles[tf]}
@@ -834,8 +859,7 @@ def _journal_update_symbol(journal: Dict[str, Any], sym: str, D: Dict[str, Any])
             continue
         cs = _pick_series(D, float(e.get("last_eval_ts", e["created_ts"])))
         if cs is None:
-            outcome = "EXPIRED" if e["status"] == "pending" else "TIMEOUT"
-            journal["closed"].append(_close(e, outcome, float(e.get("realized", 0.0))))
+            still.append(e)
             continue
         rec = _advance_entry(e, cs)
         if rec:
@@ -909,29 +933,31 @@ def _compact_snapshot(r: Dict[str, Any], btc_ctx: Optional[Dict[str, Any]] = Non
         if all(tf in D for tf in ("4h", "1h", "15m"))
         else {"4h": "-", "1h": "-", "15m": "-"}
     )
+    price = float(r.get("price") or 0.0)
+    has_setup = bool(plan) and price > 0
     return {
         "symbol": r["symbol"],
-        "price": round(float(r["price"]), 8),
+        "price": round(price, 8),
         "source": r.get("source", "LBank"),
         "trends": trends,
-        "has_setup": bool(plan),
-        "side": plan.get("side") if plan else None,
-        "entry": _r(plan.get("entry")) if plan else None,
-        "sl": _r(plan.get("sl")) if plan else None,
-        "risk_pct": _r(plan.get("risk_pct"), 4) if plan else None,
-        "tp1": _r(plan.get("tp1")) if plan else None,
-        "tp2": _r(plan.get("tp2")) if plan else None,
-        "tp3": _r(plan.get("tp3")) if plan else None,
-        "rr1": _r(plan.get("rr1"), 2) if plan else None,
-        "rr2": _r(plan.get("rr2"), 2) if plan else None,
-        "rr3": _r(plan.get("rr3"), 2) if plan else None,
-        "tp_labels": plan.get("tp_labels") if plan else None,
-        "status": plan.get("status") if plan else None,
-        "counter": bool(plan.get("counter")) if plan else False,
+        "has_setup": has_setup,
+        "side": plan.get("side") if has_setup else None,
+        "entry": _r(plan.get("entry")) if has_setup else None,
+        "sl": _r(plan.get("sl")) if has_setup else None,
+        "risk_pct": _r(plan.get("risk_pct"), 4) if has_setup else None,
+        "tp1": _r(plan.get("tp1")) if has_setup else None,
+        "tp2": _r(plan.get("tp2")) if has_setup else None,
+        "tp3": _r(plan.get("tp3")) if has_setup else None,
+        "rr1": _r(plan.get("rr1"), 2) if has_setup else None,
+        "rr2": _r(plan.get("rr2"), 2) if has_setup else None,
+        "rr3": _r(plan.get("rr3"), 2) if has_setup else None,
+        "tp_labels": plan.get("tp_labels") if has_setup else None,
+        "status": plan.get("status") if has_setup else None,
+        "counter": bool(plan.get("counter")) if has_setup else False,
         "sweep_pool": sweep.get("pool_type"),
         "sweep_tf": sweep.get("tf"),
         "lit_tag": lit.get("tag"),
-        "sniper_score": plan.get("sniper_score", 0.0) if plan else 0.0,
+        "sniper_score": plan.get("sniper_score", 0.0) if has_setup else 0.0,
         "analysis_fa": _transparent_watch_note(r, plan, reasons),
         "last_seen_ts": int(time.time()),
     }
@@ -960,8 +986,8 @@ def _diff_with_memory(prev: Optional[Dict[str, Any]], curr: Dict[str, Any]) -> L
         return ["ثبت اولیه در حافظه"]
 
     changes: List[str] = []
-    if prev.get("trends") != curr.get("trends"):
-        t_old, t_new = prev.get("trends") or {}, curr.get("trends") or {}
+    t_old, t_new = prev.get("trends") or {}, curr.get("trends") or {}
+    if prev.get("trends") != curr.get("trends") and any(t_new.get(k) not in (None, "-", "UNKNOWN") for k in ("4h", "1h", "15m")):
         changes.append(
             "روند (4h/1h/15m): "
             f"{t_old.get('4h')}/{t_old.get('1h')}/{t_old.get('15m')} → "
@@ -1121,11 +1147,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     analyzed_items: List[Dict[str, Any]] = []
     for sym in symbols:
+        prev = stored_symbols.get(sym)
         try:
             raw = btc_raw if (sym == "BTC_USDT" and btc_raw) else _analyze_with_futures_preference(sym)
             _journal_update_symbol(journal, sym, raw.get("D") or {})
             curr = _compact_snapshot(raw, btc_ctx)
-            prev = stored_symbols.get(sym)
+            if float(curr.get("price") or 0.0) <= 0.0 and isinstance(prev, dict):
+                curr["price"] = float(prev.get("price") or 0.0)
+                if isinstance(prev.get("trends"), dict):
+                    curr["trends"] = prev["trends"]
             changes = _diff_with_memory(prev, curr)
             is_new = _is_new_setup(prev, curr)
             _journal_register(journal, curr)
@@ -1133,15 +1163,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             stored_symbols[sym] = curr
         except Exception as exc:
             log.exception("failed analyzing %s", sym)
+            prev_dict = prev if isinstance(prev, dict) else {}
+            prev_trends = prev_dict.get("trends") if isinstance(prev_dict.get("trends"), dict) else {"4h": "-", "1h": "-", "15m": "-"}
+            prev_price = float(prev_dict.get("price") or 0.0)
             analyzed_items.append(
                 {
-                    "prev": stored_symbols.get(sym),
+                    "prev": prev,
                     "curr": {
                         "symbol": sym,
-                        "price": 0.0,
-                        "trends": {"4h": "-", "1h": "-", "15m": "-"},
+                        "price": prev_price,
+                        "trends": prev_trends,
                         "has_setup": False,
-                        "analysis_fa": f"خطا در دریافت داده: {exc}",
+                        "analysis_fa": f"خطا در دریافت داده (حفظ آخرین روند ثبت‌شده): {exc}",
                     },
                     "changes": [f"خطا: {exc}"],
                     "is_new": False,
