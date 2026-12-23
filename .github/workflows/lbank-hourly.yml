@@ -1,0 +1,53 @@
+name: LBank hourly scanner
+
+on:
+  schedule:
+    # 08:38 UTC = 12:08 Iran time (UTC+03:30).
+    - cron: "38 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lbank-hourly-scanner
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run hourly analysis and Telegram report
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TZ_OFFSET_HOURS: "3.5"
+        run: |
+          python -m py_compile signal_scanner.py pro_trader_engine.py watchlist_memory_scanner.py
+          python test_pro_trader_engine.py
+          python test_watchlist_memory_scanner.py
+          python watchlist_memory_scanner.py -v
+
+      - name: Commit updated scanner memory
+        if: success()
+        run: |
+          if [ -f watchlist_memory.json ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add watchlist_memory.json
+            if ! git diff --cached --quiet; then
+              git commit -m "chore: update hourly scanner memory"
+              git push
+            fi
+          fi
