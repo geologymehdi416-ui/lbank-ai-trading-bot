@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-watchlist_memory_scanner.py  (v5.2 - spot fallback + memory preservation)
+watchlist_memory_scanner.py  (v5.3 - full v11.1 shim + spot fallback + memory preservation)
 
 Analysis-only stateful watchlist scanner (NO order execution).
 """
@@ -16,21 +16,17 @@ import os
 import re
 import sys
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Dict, List, Optional, Tuple
 
+import signal_scanner as _ss
 from signal_scanner import (
     FEE_PCT,
     MAX_ENTRY_DIST_PCT,
     MAX_STOP_PCT,
     MIN_STOP_PCT,
     Candles,
-    analyze_symbol,
-    build_tf,
-    calculate_atr,
-    coin_volatility_profile,
     detect_displacement_mss,
     detect_sweep,
     fetch_klines,
@@ -38,10 +34,7 @@ from signal_scanner import (
     fmt_price,
     local_now,
     normalize_symbol,
-    pick_ict_zone,
-    premium_discount,
     send_telegram,
-    write_report_file,
 )
 
 try:
@@ -87,6 +80,108 @@ FUTURES_TF_MAP = {
 
 SIDE_FA = {"LONG": "لانگ", "SHORT": "شورت"}
 
+
+# ============================================================
+# v11.1 COMPATIBILITY SHIMS
+# ============================================================
+
+def calculate_atr(candles: Candles, period: int = 14) -> float:
+    if not candles or len(candles) == 0:
+        return 0.0
+    vals = _ss.atr(candles.h, candles.l, candles.c, n=period)
+    return float(vals[-1]) if vals else 0.0
+
+
+def build_tf(cs: Candles, name: str) -> Dict[str, Any]:
+    d = _ss.build_tf(cs, name)
+    swings: List[Dict[str, Any]] = []
+    for idx, px in d.get("highs", []):
+        swings.append({"index": idx, "price": px, "type": "high"})
+    for idx, px in d.get("lows", []):
+        swings.append({"index": idx, "price": px, "type": "low"})
+    swings.sort(key=lambda x: x["index"])
+    d["struct"] = {"dir": d.get("struct", 0), "swings": swings}
+    return d
+
+
+def coin_volatility_profile(symbol: str, d: Any) -> Dict[str, Any]:
+    if isinstance(d, dict) and "15m" in d:
+        price = float(d["15m"].get("close") or 0.0)
+        return _ss.coin_volatility_profile(d, price)
+    if isinstance(d, dict) and "cs" in d:
+        cs = d["cs"]
+        price = float(d.get("close") or (cs.c[-1] if len(cs) else 0.0))
+        atr_v = float(d.get("atr") or calculate_atr(cs))
+        atr_pct = (atr_v / price * 100.0) if price > 0 else 0.0
+        high_vol = atr_pct >= 0.85
+        return {
+            "atr15_pct": atr_pct,
+            "avg_vol_15m": 0.0,
+            "high_vol": high_vol,
+            "sweep_pen_atr": 0.08 if high_vol else 0.05,
+            "sl_buf_atr": 0.45 if high_vol else 0.35,
+        }
+    return {
+        "atr15_pct": 0.0,
+        "avg_vol_15m": 0.0,
+        "high_vol": False,
+        "sweep_pen_atr": 0.05,
+        "sl_buf_atr": 0.35,
+    }
+
+
+def premium_discount(d: Any) -> Dict[str, Any]:
+    if isinstance(d, dict) and "15m" in d and "4h" in d:
+        price = float(d["15m"].get("close") or 0.0)
+        res = _ss.premium_discount(d, price) or {}
+        return {
+            "zone": res.get("zone", "unknown"),
+            "range_low": None,
+            "range_high": None,
+            "pos": res.get("pos"),
+        }
+    cs = d.get("cs") if isinstance(d, dict) else None
+    if not cs or len(cs) < 20:
+        return {"zone": "unknown", "range_low": None, "range_high": None}
+    win = min(60, len(cs))
+    lo, hi = min(cs.l[-win:]), max(cs.h[-win:])
+    cur = cs.c[-1]
+    zone = "discount" if cur < (lo + hi) / 2 else "premium"
+    return {"zone": zone, "range_low": lo, "range_high": hi}
+
+
+def pick_ict_zone(
+    d: Dict[str, Any],
+    side: str,
+    price: Optional[float] = None,
+    mss: Optional[Dict[str, Any]] = None,
+) -> Optional[Dict[str, Any]]:
+    px = float(price or d.get("close") or 0.0)
+    z = _ss.pick_ict_zone([d], side, px)
+    if not z:
+        return None
+    return {"low": z["bottom"], "high": z["top"], "kind": z["kind"], "tf": z["tf"]}
+
+
+def write_report_file(report: str, path: Optional[str] = None) -> None:
+    if path:
+        os.environ["REPORT_FILE"] = path
+    _ss.write_report_file([report])
+
+
+def analyze_symbol(symbol: str, drop_stats: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+    try:
+        res = _ss.analyze_symbol(symbol)
+        if isinstance(res, dict):
+            return res
+    except Exception as exc:
+        log.debug("v11.1 analyze_symbol fallback for %s: %s", symbol, exc)
+    return {}
+
+
+# ============================================================
+# CORE SCANNER HELPERS
+# ============================================================
 
 def _trend_code(frame: Optional[Dict[str, Any]]) -> str:
     if not isinstance(frame, dict):
@@ -138,6 +233,9 @@ def _pd_summary(frame: Optional[Dict[str, Any]], price: float) -> Optional[Dict[
     low = pd.get("range_low")
     high = pd.get("range_high")
     if low is None or high is None or not (is_finite(low) and is_finite(high)):
+        pos = pd.get("pos")
+        if pos is not None and is_finite(pos):
+            return {"zone": str(pd.get("zone", "")), "pos": float(pos)}
         return None
     rng = float(high) - float(low)
     if rng <= 0:
@@ -204,7 +302,7 @@ def fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Cand
     ]
     for url in urls:
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/5.2"})
+            req = urllib.request.Request(url, headers={"User-Agent": "watchlist-trader/5.3"})
             with urllib.request.urlopen(req, timeout=10.0) as resp:
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             rows_raw = payload.get("data") if isinstance(payload, dict) else payload
@@ -256,13 +354,14 @@ def _fallback_from_base_scanner(symbol: str) -> Dict[str, Any]:
 
     base = analyze_symbol(symbol) or {}
     price = float(base.get("price") or 0.0)
+    plan = base.get("plan") if isinstance(base.get("plan"), dict) else (base if base.get("side") else None)
     return {
         "symbol": symbol,
         "price": price,
-        "D": {},
-        "plan": base if base.get("side") else None,
-        "prof": base.get("volatility") or {},
-        "source": "اسکنر پایه (LBank)",
+        "D": base.get("D") or {},
+        "plan": plan,
+        "prof": base.get("prof") or base.get("volatility") or {},
+        "source": "اسکنر پایه v11.1 (LBank)",
     }
 
 
