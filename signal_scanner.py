@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """
 LBank AI Signal Scanner
-Version: 13.4 (Full Diagnostics + Backward Compatibility)
+Version: 13.5 (Safe Engine Signature Adapter + Full Diagnostics)
 
 Analysis only. No order execution.
 """
@@ -10,6 +10,7 @@ Analysis only. No order execution.
 from __future__ import annotations
 
 import argparse
+import inspect
 import json
 import logging
 import math
@@ -20,7 +21,7 @@ import urllib.parse
 import urllib.request
 
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from pro_trader_engine import (
     compute_fib_levels,
@@ -234,7 +235,7 @@ def http_json(
         url += "?" + urllib.parse.urlencode(params)
 
     headers = {
-        "User-Agent": "LBank-AI-Scanner/13.4",
+        "User-Agent": "LBank-AI-Scanner/13.5",
         "Accept": "application/json",
     }
     last_error = "unknown"
@@ -919,12 +920,58 @@ def net_reward_risk(side: str, entry: float, stop: float, target: float) -> floa
     return net_r / net_risk if net_r > 0 and net_risk > 0 else 0.0
 
 
-def _safe_engine_call(func, d, *args, **kwargs):
+def _call_engine_adapted(
+    func: Callable[..., Any],
+    d: Dict[str, Any],
+    side: Optional[str] = None,
+    price: float = 0.0,
+) -> Any:
+    """Safely adapts pro_trader_engine calls to whatever positional arity the installed version supports."""
+    cs = d.get("cs")
+    highs = getattr(cs, "h", None) or d.get("highs") or []
+    lows = getattr(cs, "l", None) or d.get("lows") or []
+    closes = getattr(cs, "c", None) or []
+    atr = safe_float(d.get("atr"), 0.0)
+    cur_price = price if price > 0 else safe_float(d.get("close"), 0.0)
+
     try:
-        return func(d, *args, **kwargs)
-    except Exception as exc:
-        log.debug("Engine %s failed on %s: %s", getattr(func, "__name__", "?"), d.get("name", "?"), exc)
-        return None
+        params = inspect.signature(func).parameters
+        max_pos = sum(
+            1
+            for p in params.values()
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        )
+        has_var_pos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params.values())
+    except (ValueError, TypeError):
+        max_pos = 1
+        has_var_pos = False
+
+    candidates: List[Tuple[Any, ...]] = []
+    if side is not None:
+        candidates.extend([
+            (d, side),
+            (highs, lows, closes, side),
+            (d,),
+        ])
+    else:
+        candidates.extend([
+            (d,),
+            (highs, lows, closes),
+            (highs, lows, closes, cur_price),
+        ])
+
+    for args in candidates:
+        if not has_var_pos and len(args) > max_pos:
+            continue
+        try:
+            res = func(*args)
+            return res if isinstance(res, dict) else ({} if res is None else {"value": res})
+        except TypeError:
+            continue
+        except Exception as exc:
+            log.debug("Engine %s failed: %s", getattr(func, "__name__", "?"), exc)
+            return {}
+    return {}
 
 
 def _score_setup(
@@ -1111,12 +1158,12 @@ def analyze_symbol_full(
             diag["reason"] = f"امتیاز {diag['score']}/{int(MIN_SCORE)}"
             return None, diag
 
-        structure = _safe_engine_call(detect_key_sr_levels, d1h) or {}
-        fib = _safe_engine_call(compute_fib_levels, d1h) or {}
-        lit = _safe_engine_call(detect_lit_setup, d15, side) or {}
-        phase_raw = _safe_engine_call(detect_market_phase, d1h)
+        structure = _call_engine_adapted(detect_key_sr_levels, d1h, price=price)
+        fib = _call_engine_adapted(compute_fib_levels, d1h, price=price)
+        lit = _call_engine_adapted(detect_lit_setup, d15, side=side, price=price)
+        phase_raw = _call_engine_adapted(detect_market_phase, d1h, price=price)
         phase = (
-            str(phase_raw.get("phase") or phase_raw.get("name") or "UNKNOWN")
+            str(phase_raw.get("phase") or phase_raw.get("name") or phase_raw.get("value") or "UNKNOWN")
             if isinstance(phase_raw, dict)
             else str(phase_raw or "UNKNOWN")
         )
@@ -1148,9 +1195,9 @@ def analyze_symbol_full(
         _drop("scan_error")
         diag["reason"] = f"خطای داده: {exc}"
         return None, diag
-    except Exception:
+    except Exception as exc:
         _drop("exception")
-        diag["reason"] = "خطای غیرمنتظره"
+        diag["reason"] = f"خطای غیرمنتظره: {exc}"
         return None, diag
 
 
@@ -1266,7 +1313,7 @@ def build_report(
     drop_stats: Optional[Dict[str, int]] = None,
 ) -> str:
     lines = [
-        "📊 LBank AI Market Scanner (v13.4)",
+        "📊 LBank AI Market Scanner (v13.5)",
         f"زمان گزارش: {local_now()}",
         f"ستاپ معتبر (ENTRY): {len(signals)}",
     ]
@@ -1328,7 +1375,7 @@ def send_telegram(message: str, chat_id: Optional[str] = None, token: Optional[s
         req = urllib.request.Request(
             url,
             data=payload,
-            headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "LBank-AI-Scanner/13.4"},
+            headers={"Content-Type": "application/x-www-form-urlencoded", "User-Agent": "LBank-AI-Scanner/13.5"},
             method="POST",
         )
         try:
