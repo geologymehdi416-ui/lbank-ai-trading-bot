@@ -26,8 +26,13 @@ from signal_scanner import (
     analyze_symbol, build_tf, coin_volatility_profile,
     detect_displacement_mss, detect_sweep, fmt_price, ict_liquidity_pools,
     local_now, normalize_symbol, pick_ict_zone, premium_discount,
-    send_telegram, split_message, write_report_file,
+    send_telegram, split_telegram_blocks, write_report_file,
 )
+
+def split_message(report: str, limit: int = 3800) -> List[str]:
+    """Compatibility wrapper around signal_scanner's block-based splitter."""
+    return split_telegram_blocks(report.split("\\n\\n"), limit=limit)
+
 
 log = logging.getLogger("watchlist_memory_scanner")
 DEFAULT_MEMORY_FILE = os.getenv("WATCHLIST_MEMORY_FILE", "watchlist_memory.json")
