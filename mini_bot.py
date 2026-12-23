@@ -29,6 +29,8 @@ STATE_PATH = os.getenv("STATE_PATH", ".mini_bot_state_v2.json")
 
 COOLDOWN_SEC = int(os.getenv("COOLDOWN_SEC", "1800"))
 STALE_WARN_HOURS = float(os.getenv("STALE_WARN_HOURS", "2.0"))
+SL_PCT = float(os.getenv("SL_PCT", "0.01"))
+ENTRY_BAND_PCT = float(os.getenv("ENTRY_BAND_PCT", "0.004"))
 
 CG_IDS = {
     "BTC": "bitcoin",
@@ -268,6 +270,24 @@ def vwap(rows, n: int = 64):
     return (pv / vv) if vv > 0 else sub[-1][3]
 
 
+def build_levels(side: str, price: float, vw: float, sl_pct: float = SL_PCT):
+    if side == "LONG":
+        entry = price
+        sl = price * (1.0 - sl_pct)
+        tp = vw
+    elif side == "SHORT":
+        entry = price
+        sl = price * (1.0 + sl_pct)
+        tp = vw
+    else:
+        return None
+
+    risk = abs(entry - sl)
+    reward = abs(tp - entry)
+    rr = (reward / risk) if risk > 0 else 0.0
+    return {"entry": entry, "sl": sl, "tp": tp, "rr": rr}
+
+
 def fmt_ts(ts: int) -> str:
     return datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc).strftime(
         "%m-%d %H:%M UTC"
@@ -374,11 +394,9 @@ def main():
             stale_items.append(f"{sym}={age_hours:.1f}h({src})")
 
         vw = vwap(rows)
-        side = (
-            "LONG"
-            if price < vw * 0.996
-            else ("SHORT" if price > vw * 1.004 else "WAIT")
-        )
+        low_band = vw * (1.0 - ENTRY_BAND_PCT)
+        high_band = vw * (1.0 + ENTRY_BAND_PCT)
+        side = "LONG" if price < low_band else ("SHORT" if price > high_band else "WAIT")
 
         still = []
         closed_now_msg = None
@@ -388,7 +406,7 @@ def main():
                 continue
             last_eval = int(p.get("last_eval_ts", p.get("candle_ts", 0)))
             closed = None
-            for ts, h, l, _, _ in [r for r in rows if r[0] > last_eval]:
+            for _, h, l, _, _ in [r for r in rows if r[0] > last_eval]:
                 if p["side"] == "LONG":
                     if l <= p["sl"]:
                         closed = ("SL", -1.0)
@@ -423,12 +441,13 @@ def main():
 
         pos = next((x for x in state["open"] if x["symbol"] == sym), None)
         if side in ("LONG", "SHORT") and pos is None and not in_cooldown:
+            plan = build_levels(side, price, vw, SL_PCT)
             pos = {
                 "symbol": sym,
                 "side": side,
-                "entry": price,
-                "sl": price * (0.99 if side == "LONG" else 1.01),
-                "tp": vw,
+                "entry": plan["entry"],
+                "sl": plan["sl"],
+                "tp": plan["tp"],
                 "candle_ts": last_ts,
                 "last_eval_ts": last_ts,
                 "ts": now_ts,
@@ -436,15 +455,36 @@ def main():
             }
             state["open"].append(pos)
 
-        view_pos = pos or next((x for x in state["open"] if x["symbol"] == sym), None)
-        if view_pos:
+        if pos:
+            risk = abs(pos["entry"] - pos["sl"])
+            reward = abs(pos["tp"] - pos["entry"])
+            rr = (reward / risk) if risk > 0 else 0.0
             lvl = (
-                f"Entry {fmt_px(view_pos['entry'])} | "
-                f"SL {fmt_px(view_pos['sl'])} | "
-                f"TP {fmt_px(view_pos['tp'])}"
+                f"فعال ({pos['side']}): "
+                f"ورود {fmt_px(pos['entry'])} | "
+                f"SL {fmt_px(pos['sl'])} | "
+                f"TP {fmt_px(pos['tp'])} | "
+                f"R:R 1:{rr:.2f}"
+            )
+        elif side in ("LONG", "SHORT") and not in_cooldown:
+            plan = build_levels(side, price, vw, SL_PCT)
+            lvl = (
+                f"پیشنهاد ({side}): "
+                f"ورود {fmt_px(plan['entry'])} | "
+                f"SL {fmt_px(plan['sl'])} | "
+                f"TP {fmt_px(plan['tp'])} | "
+                f"R:R 1:{plan['rr']:.2f}"
             )
         else:
-            lvl = "Entry - | SL - | TP -"
+            ref_side = "LONG" if price < vw else "SHORT"
+            plan = build_levels(ref_side, price, vw, SL_PCT)
+            reason = "کول‌داون" if in_cooldown else "WAIT"
+            lvl = (
+                f"بدون ورود ({reason}) | سناریو {ref_side}: "
+                f"ورود {fmt_px(plan['entry'])} | "
+                f"SL {fmt_px(plan['sl'])} | "
+                f"TP {fmt_px(plan['tp'])}"
+            )
 
         cd_tag = ""
         if in_cooldown and pos is None:
