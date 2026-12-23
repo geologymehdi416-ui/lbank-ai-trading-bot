@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+backtest.py - replays watchlist_memory_scanner over LBank SPOT history.
+Run step 3 (fix_watchlist.py) first. Usage:
+    python3 backtest.py --days 60 --symbols BTC_USDT,ETH_USDT,SOL_USDT
+"""
+import argparse
+import bisect
+import time
+
+import signal_scanner as ss
+import watchlist_memory_scanner as w
+
+TFS = ("4h", "1h", "15m", "5m")
+WINDOW = 200
+STEP = 900
+NOT_TRADED = ("EXPIRED", "MISSED", "INVALID", "CANCELLED", "NO_DATA")
+
+
+def history(symbol, tf, start, end):
+    typ, sec = ss.TF_MAP[tf]
+    cursor, rows = int(start), {}
+    while cursor < end:
+        data = ss.http_json(
+            ss.LBANK_BASE + "/v2/kline.do",
+            {"symbol": symbol.lower(), "size": 2000, "type": typ, "time": cursor},
+        )
+        batch = data.get("data") if isinstance(data, dict) else None
+        if not batch:
+            break
+        last = cursor
+        for r in batch:
+            ts = int(float(r[0]))
+            if ts > 10 ** 11:
+                ts //= 1000
+            o, h, l, c, v = (float(x) for x in r[1:6])
+            if min(o, h, l, c) > 0 and h >= l and ts + sec <= end:
+                rows[ts] = (ts, o, h, l, c, v)
+            last = max(last, ts)
+        if last + sec <= cursor:
+            break
+        cursor = last + sec
+    return [rows[k] for k in sorted(rows)]
+
+
+def load(symbol, days, end):
+    out = {}
+    for tf in TFS:
+        sec = ss.TF_MAP[tf][1]
+        rows = history(symbol, tf, end - days * 86400 - WINDOW * sec, end)
+        out[tf] = (rows, [r[0] + sec for r in rows])  # rows, close times
+        print(f"  {symbol} {tf}: {len(rows)} candles")
+    return out
+
+
+def frames(data, now):
+    """Only candles already closed at `now` (no look-ahead)."""
+    D = {}
+    for tf in TFS:
+        rows, closes = data[tf]
+        i = bisect.bisect_right(closes, now)
+        if i < 80:
+            return None
+        D[tf] = w.build_tf(ss.Candles(rows[max(0, i - WINDOW):i]), tf)
+    return D
+
+
+def signal(symbol, D, ctx):
+    price = float(D["5m"]["close"])
+    raw = {"symbol": symbol, "price": price, "D": D, "plan": None,
+           "prof": w.coin_volatility_profile(symbol, D["15m"])}
+    plan, _ = w._evaluate_setup(raw, ctx)
+    curr = {"symbol": symbol, "has_setup": bool(plan)}
+    if plan:
+        keys = ("side", "entry", "sl", "risk_pct", "tp1", "tp2", "tp3", "rr1", "rr2", "rr3")
+        curr.update({k: plan.get(k) for k in keys})
+    return curr
+
+
+def run(symbol, data, btc, start, end):
+    journal = {"open": [], "closed": []}
+    results = []
+    now = start - start % STEP + STEP
+    while now <= end:
+        D = frames(data, now)
+        B = frames(btc, now)
+        if D and B:
+            ctx = w._btc_context({"D": B})
+            w._journal_update_symbol(journal, symbol, D)
+            before = {e["id"] for e in journal["open"]}
+            w._journal_register(journal, signal(symbol, D, ctx))
+            for e in journal["open"]:
+                # use replay time, not wall-clock time
+                if e["id"] not in before and "replayed" not in e:
+                    e.update(created_ts=now, last_eval_ts=now - 1, replayed=True,
+                             id=f"{symbol}-{now}")
+            for rec in journal["closed"]:
+                results.append((now, rec["outcome"], float(rec["r"])))
+            journal["closed"].clear()
+        now += STEP
+    return results
+
+
+def stats(results):
+    rs = [r for _, outcome, r in sorted(results) if outcome not in NOT_TRADED]
+    if not rs:
+        return "no trades"
+    eq = peak = dd = 0.0
+    for r in rs:
+        eq += r
+        peak = max(peak, eq)
+        dd = max(dd, peak - eq)
+    gain = sum(r for r in rs if r > 0)
+    loss = -sum(r for r in rs if r < 0)
+    pf = f"{gain / loss:.2f}" if loss else "inf"
+    wins = sum(r > 0 for r in rs)
+    return (f"trades={len(rs)} win={100 * wins / len(rs):.0f}% total={eq:+.2f}R "
+            f"avg={eq / len(rs):+.3f}R PF={pf} maxDD={dd:.2f}R skipped={len(results) - len(rs)}")
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--days", type=int, default=60)
+    ap.add_argument("--symbols", default="BTC_USDT,ETH_USDT,SOL_USDT")
+    args = ap.parse_args()
+    if not hasattr(w, "_confirm_entry"):
+        raise SystemExit("Run fix_watchlist.py first (step 3).")
+
+    end = int(time.time())
+    start = end - args.days * 86400
+    middle = start + (end - start) // 2
+    symbols = [ss.normalize_symbol(s) for s in args.symbols.split(",") if s.strip()]
+    btc = load("BTC_USDT", args.days, end)
+    everything = []
+    for sym in symbols:
+        data = btc if sym == "BTC_USDT" else load(sym, args.days, end)
+        results = run(sym, data, btc, start, end)
+        everything += results
+        print(f"{sym}: {stats(results)}")
+    print(f"\nALL:         {stats(everything)}")
+    print(f"FIRST HALF:  {stats([x for x in everything if x[0] < middle])}")
+    print(f"SECOND HALF: {stats([x for x in everything if x[0] >= middle])}")
+
+
+if __name__ == "__main__":
+    main()
