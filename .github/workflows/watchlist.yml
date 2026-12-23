@@ -1,16 +1,19 @@
+
 name: Watchlist Hourly Report
 
 on:
   workflow_dispatch:
   schedule:
+    # Run every hour at minute 8 (UTC)
     - cron: "8 * * * *"
 
 permissions:
   contents: write
 
+# Prevent overlapping runs without cancelling an active scan.
 concurrency:
   group: watchlist-hourly-sync
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   run-watchlist:
@@ -21,21 +24,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: "pip"
+          cache: pip
           cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: |
+          set -e
           python -m pip install --upgrade pip
           pip install -r requirements.txt
 
-      - name: Run scanner and send Telegram
+      - name: Run scanner and send Telegram report
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -44,47 +48,58 @@ jobs:
           TZ_OFFSET_HOURS: "3.5"
           WATCHLIST_MEMORY_FILE: watchlist_memory.json
           REPORT_FILE: report.txt
+          PYTHONUNBUFFERED: "1"
         run: |
           set -e
           python -u watchlist_memory_scanner.py -v
 
       - name: Save memory file safely
         if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          set -e
-          if [ ! -f "watchlist_memory.json" ]; then
-            echo "No watchlist_memory.json file found."
+          set -euo pipefail
+
+          MEMORY_FILE="watchlist_memory.json"
+
+          if [ ! -f "$MEMORY_FILE" ]; then
+            echo "Memory file not found; nothing to save."
             exit 0
           fi
 
           git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add watchlist_memory.json
+          git config user.email \
+            "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add "$MEMORY_FILE"
 
           if git diff --cached --quiet; then
-            echo "No changes to save."
+            echo "No memory changes."
             exit 0
           fi
 
           git commit -m "chore: update watchlist memory"
 
+          BRANCH="${GITHUB_REF_NAME}"
+
           for attempt in 1 2 3 4 5; do
-            git fetch origin "${GITHUB_REF_NAME}"
-            if ! git rebase "origin/${GITHUB_REF_NAME}"; then
-              git rebase --abort || true
-              git fetch origin "${GITHUB_REF_NAME}"
-              if git ls-tree -r --name-only "origin/${GITHUB_REF_NAME}" | grep -qx "watchlist_memory.json"; then
-                git checkout "origin/${GITHUB_REF_NAME}" -- watchlist_memory.json || true
+            echo "Push attempt $attempt..."
+
+            git fetch origin "$BRANCH"
+
+            if git rebase "origin/$BRANCH"; then
+              if git push origin "HEAD:$BRANCH"; then
+                echo "Memory successfully saved."
+                exit 0
               fi
-              git add watchlist_memory.json || true
-              git commit --amend -m "chore: update watchlist memory" || true
+            else
+              echo "Rebase conflict detected."
+              git rebase --abort || true
+              exit 1
             fi
 
-            if git push origin "HEAD:${GITHUB_REF_NAME}"; then
-              echo "Pushed cleanly."
-              exit 0
-            fi
-            sleep 3
+            sleep 5
           done
 
+          echo "Could not push memory after 5 attempts."
           exit 1
