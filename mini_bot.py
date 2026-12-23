@@ -18,7 +18,6 @@ BASE = os.getenv("LBANK_BASE_URL", "https://api.lbkex.com").rstrip("/")
 OKX_BASE = os.getenv("OKX_BASE_URL", "https://www.okx.com").rstrip("/")
 KRAKEN_BASE = os.getenv("KRAKEN_BASE_URL", "https://api.kraken.com").rstrip("/")
 BINANCE_BASE = os.getenv("BINANCE_BASE_URL", "https://api.binance.com").rstrip("/")
-COINGECKO_BASE = os.getenv("COINGECKO_BASE_URL", "https://api.coingecko.com").rstrip("/")
 
 SYMBOLS = [
     s.strip().upper()
@@ -32,18 +31,7 @@ STALE_WARN_HOURS = float(os.getenv("STALE_WARN_HOURS", "2.0"))
 SL_PCT = float(os.getenv("SL_PCT", "0.01"))
 ENTRY_BAND_PCT = float(os.getenv("ENTRY_BAND_PCT", "0.004"))
 
-CG_IDS = {
-    "BTC": "bitcoin",
-    "ETH": "ethereum",
-    "SOL": "solana",
-    "XRP": "ripple",
-    "DOGE": "dogecoin",
-    "BNB": "binancecoin",
-    "ADA": "cardano",
-    "AVAX": "avalanche-2",
-    "LINK": "chainlink",
-    "TON": "the-open-network",
-}
+CANDLE_SEC = 900  # 15m
 
 KRAKEN_PAIRS = {
     "BTC": "XBTUSDT",
@@ -58,7 +46,7 @@ def _http_get_json(url: str, timeout: int = 12):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/1.9)",
+            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/2.0)",
             "Accept": "application/json",
         },
     )
@@ -71,30 +59,40 @@ def _finalize_rows(dedup: dict):
     return rows[-120:]
 
 
+def _parse_rows(series, vol_idx: int = 5):
+    """Rows are [ts, open, high, low, close, ...]; returns (ts, h, l, c, v)."""
+    dedup = {}
+    for x in series or []:
+        if not isinstance(x, (list, tuple)) or len(x) <= vol_idx:
+            continue
+        try:
+            ts = int(float(x[0]))
+            if ts > 10**11:
+                ts //= 1000
+            h, l, c, v = float(x[2]), float(x[3]), float(x[4]), float(x[vol_idx])
+            if min(h, l, c) <= 0 or h < l or v < 0:
+                continue
+            dedup[ts] = (ts, h, l, c, v)
+        except (TypeError, ValueError):
+            continue
+    return _finalize_rows(dedup)
+
+
 def fetch_lbank_klines(sym: str, tf: str = "minute15", size: int = 120):
-    params = {"symbol": sym.lower(), "size": size, "type": tf}
+    # LBank requires a start time (seconds) for kline requests
+    params = {
+        "symbol": sym.lower(),
+        "size": size,
+        "type": tf,
+        "time": int(time.time()) - size * CANDLE_SEC,
+    }
     url = f"{BASE}/v2/kline.do?" + urllib.parse.urlencode(params)
     try:
         data = _http_get_json(url)
     except Exception as e:
         print(f"[LBANK KLINE ERR {sym}] {e}")
         return []
-    rows = data.get("data") if isinstance(data, dict) else []
-    dedup = {}
-    for x in rows or []:
-        if not isinstance(x, (list, tuple)) or len(x) < 6:
-            continue
-        try:
-            ts = int(float(x[0]))
-            if ts > 10**11:
-                ts //= 1000
-            h, l, c, v = float(x[2]), float(x[3]), float(x[4]), float(x[5])
-            if min(h, l, c) <= 0 or h < l or v < 0:
-                continue
-            dedup[ts] = (ts, h, l, c, v)
-        except Exception:
-            continue
-    return _finalize_rows(dedup)
+    return _parse_rows(data.get("data") if isinstance(data, dict) else [])
 
 
 def fetch_okx_candles(inst_id: str, bar: str = "15m", limit: int = 120):
@@ -106,32 +104,17 @@ def fetch_okx_candles(inst_id: str, bar: str = "15m", limit: int = 120):
     except Exception as e:
         print(f"[OKX KLINE ERR {inst_id}] {e}")
         return []
-    rows = data.get("data") if isinstance(data, dict) else []
-    dedup = {}
-    for x in rows or []:
-        if not isinstance(x, list) or len(x) < 6:
-            continue
-        try:
-            ts = int(float(x[0]))
-            if ts > 10**11:
-                ts //= 1000
-            h, l, c, v = float(x[2]), float(x[3]), float(x[4]), float(x[5])
-            if min(h, l, c) <= 0 or h < l or v < 0:
-                continue
-            dedup[ts] = (ts, h, l, c, v)
-        except Exception:
-            continue
-    return _finalize_rows(dedup)
+    return _parse_rows(data.get("data") if isinstance(data, dict) else [])
 
 
-def fetch_okx_swap_klines(sym: str, bar: str = "15m", limit: int = 120):
+def fetch_okx_swap_klines(sym: str):
     base = sym.split("_")[0].upper()
-    return fetch_okx_candles(f"{base}-USDT-SWAP", bar=bar, limit=limit)
+    return fetch_okx_candles(f"{base}-USDT-SWAP")
 
 
-def fetch_okx_spot_klines(sym: str, bar: str = "15m", limit: int = 120):
+def fetch_okx_spot_klines(sym: str):
     base = sym.split("_")[0].upper()
-    return fetch_okx_candles(f"{base}-USDT", bar=bar, limit=limit)
+    return fetch_okx_candles(f"{base}-USDT")
 
 
 def fetch_kraken_klines(sym: str, interval: int = 15):
@@ -149,19 +132,8 @@ def fetch_kraken_klines(sym: str, interval: int = 15):
     if not isinstance(res, dict):
         return []
     series = next((v for k, v in res.items() if k != "last" and isinstance(v, list)), [])
-    dedup = {}
-    for x in series:
-        if not isinstance(x, list) or len(x) < 7:
-            continue
-        try:
-            ts = int(float(x[0]))
-            h, l, c, v = float(x[2]), float(x[3]), float(x[4]), float(x[6])
-            if min(h, l, c) <= 0 or h < l or v < 0:
-                continue
-            dedup[ts] = (ts, h, l, c, v)
-        except Exception:
-            continue
-    return _finalize_rows(dedup)
+    # Kraken: [time, open, high, low, close, vwap, volume, count]
+    return _parse_rows(series, vol_idx=6)
 
 
 def fetch_binance_klines(sym: str, interval: str = "15m", limit: int = 120):
@@ -174,92 +146,26 @@ def fetch_binance_klines(sym: str, interval: str = "15m", limit: int = 120):
     except Exception as e:
         print(f"[BINANCE KLINE ERR {sym}] {e}")
         return []
-    if not isinstance(data, list):
-        return []
-    dedup = {}
-    for x in data:
-        if not isinstance(x, list) or len(x) < 6:
-            continue
-        try:
-            ts = int(float(x[0]))
-            if ts > 10**11:
-                ts //= 1000
-            h, l, c, v = float(x[2]), float(x[3]), float(x[4]), float(x[5])
-            if min(h, l, c) <= 0 or h < l or v < 0:
-                continue
-            dedup[ts] = (ts, h, l, c, v)
-        except Exception:
-            continue
-    return _finalize_rows(dedup)
-
-
-def fetch_coingecko_klines(sym: str):
-    base = sym.split("_")[0].upper()
-    coin_id = CG_IDS.get(base)
-    if not coin_id:
-        return []
-    url = f"{COINGECKO_BASE}/api/v3/coins/{coin_id}/market_chart?" + urllib.parse.urlencode(
-        {"vs_currency": "usd", "days": "1"}
-    )
-    try:
-        data = _http_get_json(url)
-    except Exception as e:
-        print(f"[CG KLINE ERR {sym}] {e}")
-        return []
-    prices = data.get("prices") if isinstance(data, dict) else []
-    dedup = {}
-    for pt in prices or []:
-        if not isinstance(pt, list) or len(pt) < 2:
-            continue
-        try:
-            ts = int(float(pt[0]))
-            if ts > 10**11:
-                ts //= 1000
-            px = float(pt[1])
-            if px <= 0:
-                continue
-            dedup[ts] = (ts, px, px, px, 1.0)
-        except Exception:
-            continue
-    return _finalize_rows(dedup)
-
-
-def fetch_ticker(sym: str):
-    url = f"{BASE}/v2/ticker/24hr.do?" + urllib.parse.urlencode({"symbol": sym.lower()})
-    try:
-        data = _http_get_json(url)
-        rows = data.get("data") if isinstance(data, dict) else None
-        if isinstance(rows, list) and rows:
-            t = rows[0].get("ticker") if isinstance(rows[0], dict) else rows[0]
-            if isinstance(t, dict) and t.get("latest"):
-                return float(t["latest"])
-    except Exception as e:
-        print(f"[TICKER ERR {sym}] {e}")
-    return None
+    return _parse_rows(data if isinstance(data, list) else [])
 
 
 def fetch_klines(sym: str):
+    """Return only CLOSED 15m candles from real exchange data."""
     providers = [
-        ("OKX-SWAP", lambda: fetch_okx_swap_klines(sym)),
-        ("OKX-SPOT", lambda: fetch_okx_spot_klines(sym)),
-        ("LBank", lambda: fetch_lbank_klines(sym)),
-        ("Kraken", lambda: fetch_kraken_klines(sym)),
-        ("Binance", lambda: fetch_binance_klines(sym)),
-        ("CoinGecko", lambda: fetch_coingecko_klines(sym)),
+        ("OKX-SWAP", fetch_okx_swap_klines),
+        ("OKX-SPOT", fetch_okx_spot_klines),
+        ("LBank", fetch_lbank_klines),
+        ("Kraken", fetch_kraken_klines),
+        ("Binance", fetch_binance_klines),
     ]
     best_rows, best_src = [], "None"
     for name, fn in providers:
-        rows = fn()
+        now_ts = int(time.time())
+        rows = [r for r in fn(sym) if r[0] + CANDLE_SEC <= now_ts]
         if len(rows) >= 30:
             return rows, name
         if len(rows) > len(best_rows):
             best_rows, best_src = rows, name
-
-    px = fetch_ticker(sym)
-    if px:
-        now_ts = int(time.time())
-        synth = [(now_ts - (30 - i) * 900, px, px, px, 1.0) for i in range(30)]
-        return synth, "TickerSynth"
     return best_rows, best_src
 
 
@@ -270,22 +176,19 @@ def vwap(rows, n: int = 64):
     return (pv / vv) if vv > 0 else sub[-1][3]
 
 
+def calc_rr(entry: float, sl: float, tp: float) -> float:
+    risk = abs(entry - sl)
+    return (abs(tp - entry) / risk) if risk > 0 else 0.0
+
+
 def build_levels(side: str, price: float, vw: float, sl_pct: float = SL_PCT):
     if side == "LONG":
-        entry = price
         sl = price * (1.0 - sl_pct)
-        tp = vw
     elif side == "SHORT":
-        entry = price
         sl = price * (1.0 + sl_pct)
-        tp = vw
     else:
         return None
-
-    risk = abs(entry - sl)
-    reward = abs(tp - entry)
-    rr = (reward / risk) if risk > 0 else 0.0
-    return {"entry": entry, "sl": sl, "tp": tp, "rr": rr}
+    return {"entry": price, "sl": sl, "tp": vw, "rr": calc_rr(price, sl, vw)}
 
 
 def fmt_ts(ts: int) -> str:
@@ -299,22 +202,29 @@ def fmt_px(px: float) -> str:
         return f"{px:.2f}"
     if px >= 10:
         return f"{px:.3f}"
-    return f"{px:.4f}"
+    if px >= 0.01:
+        return f"{px:.4f}"
+    return f"{px:.8f}"
+
+
+def empty_state():
+    return {"open": [], "closed": [], "cooldowns": {}}
 
 
 def load_state(path: str):
-    if os.path.exists(path):
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                d = json.load(f)
-            if isinstance(d, dict):
-                d.setdefault("open", [])
-                d.setdefault("closed", [])
-                d.setdefault("cooldowns", {})
-                return d
-        except Exception as e:
-            print(f"[STATE WARN] {e}")
-    return {"open": [], "closed": [], "cooldowns": {}}
+    if not os.path.exists(path):
+        return empty_state()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            d = json.load(f)
+        if not isinstance(d, dict):
+            raise ValueError("state is not a JSON object")
+    except Exception as e:
+        # Stop instead of silently overwriting the journal
+        raise SystemExit(f"[STATE ERR] cannot read {path}: {e}")
+    for key, value in empty_state().items():
+        d.setdefault(key, value)
+    return d
 
 
 def save_state(path: str, d):
@@ -365,21 +275,35 @@ def send_tg(text: str) -> bool:
     return False
 
 
+def check_exit(pos, rows):
+    """Return (outcome, r) or None. If SL and TP share a candle, SL wins."""
+    last_eval = int(pos.get("last_eval_ts", pos.get("candle_ts", 0)))
+    tp_r = calc_rr(pos["entry"], pos["sl"], pos["tp"])
+    for ts, h, l, _, _ in rows:
+        if ts <= last_eval:
+            continue
+        if pos["side"] == "LONG":
+            hit_sl, hit_tp = l <= pos["sl"], h >= pos["tp"]
+        else:
+            hit_sl, hit_tp = h >= pos["sl"], l <= pos["tp"]
+        if hit_sl:
+            return "SL", -1.0
+        if hit_tp:
+            return "TP", tp_r
+    return None
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--dry-run", action="store_true", help="do not save or send")
     ap.add_argument("--force-send", action="store_true")
     ap.add_argument("--reset-state", action="store_true")
     args = ap.parse_args()
 
-    state = (
-        {"open": [], "closed": [], "cooldowns": {}}
-        if args.reset_state
-        else load_state(STATE_PATH)
-    )
+    state = empty_state() if args.reset_state else load_state(STATE_PATH)
     cooldowns = state.setdefault("cooldowns", {})
     now_ts = int(time.time())
-    lines = ["<b>Mini VWAP Report (v1.9 - SWAP)</b>"]
+    lines = ["<b>Mini VWAP Report (v2.0 - SWAP)</b>"]
     stale_items = []
 
     for sym in dict.fromkeys(SYMBOLS):
@@ -389,7 +313,7 @@ def main():
             continue
 
         last_ts, _, _, price, _ = rows[-1]
-        age_hours = (now_ts - last_ts) / 3600.0
+        age_hours = (now_ts - (last_ts + CANDLE_SEC)) / 3600.0
         if age_hours > STALE_WARN_HOURS:
             stale_items.append(f"{sym}={age_hours:.1f}h({src})")
 
@@ -404,44 +328,29 @@ def main():
             if p["symbol"] != sym:
                 still.append(p)
                 continue
-            last_eval = int(p.get("last_eval_ts", p.get("candle_ts", 0)))
-            closed = None
-            for _, h, l, _, _ in [r for r in rows if r[0] > last_eval]:
-                if p["side"] == "LONG":
-                    if l <= p["sl"]:
-                        closed = ("SL", -1.0)
-                        break
-                    if h >= p["tp"]:
-                        closed = ("TP", 1.5)
-                        break
-                else:
-                    if h >= p["sl"]:
-                        closed = ("SL", -1.0)
-                        break
-                    if l <= p["tp"]:
-                        closed = ("TP", 1.5)
-                        break
+            closed = check_exit(p, rows)
             if closed:
+                outcome, r = closed
                 state["closed"].append(
-                    {**p, "outcome": closed[0], "r": closed[1], "closed_ts": now_ts}
+                    {**p, "outcome": outcome, "r": r, "closed_ts": now_ts}
                 )
                 cooldowns[sym] = {
-                    "until_ts": max(now_ts, last_ts) + COOLDOWN_SEC,
+                    "until_ts": now_ts + COOLDOWN_SEC,
                     "side": p["side"],
-                    "outcome": closed[0],
+                    "outcome": outcome,
                 }
-                closed_now_msg = f"بسته شد: <b>{closed[0]}</b> ({closed[1]:+.1f}R)"
+                closed_now_msg = f"بسته شد: <b>{outcome}</b> ({r:+.2f}R)"
             else:
-                p["last_eval_ts"] = last_ts
+                p["last_eval_ts"] = max(last_ts, int(p.get("last_eval_ts", 0)))
                 still.append(p)
         state["open"] = still
 
         cd = cooldowns.get(sym)
-        in_cooldown = bool(cd and int(cd.get("until_ts", 0)) > max(now_ts, last_ts))
+        in_cooldown = bool(cd and int(cd.get("until_ts", 0)) > now_ts)
 
         pos = next((x for x in state["open"] if x["symbol"] == sym), None)
         if side in ("LONG", "SHORT") and pos is None and not in_cooldown:
-            plan = build_levels(side, price, vw, SL_PCT)
+            plan = build_levels(side, price, vw)
             pos = {
                 "symbol": sym,
                 "side": side,
@@ -456,28 +365,16 @@ def main():
             state["open"].append(pos)
 
         if pos:
-            risk = abs(pos["entry"] - pos["sl"])
-            reward = abs(pos["tp"] - pos["entry"])
-            rr = (reward / risk) if risk > 0 else 0.0
             lvl = (
                 f"فعال ({pos['side']}): "
                 f"ورود {fmt_px(pos['entry'])} | "
                 f"SL {fmt_px(pos['sl'])} | "
                 f"TP {fmt_px(pos['tp'])} | "
-                f"R:R 1:{rr:.2f}"
-            )
-        elif side in ("LONG", "SHORT") and not in_cooldown:
-            plan = build_levels(side, price, vw, SL_PCT)
-            lvl = (
-                f"پیشنهاد ({side}): "
-                f"ورود {fmt_px(plan['entry'])} | "
-                f"SL {fmt_px(plan['sl'])} | "
-                f"TP {fmt_px(plan['tp'])} | "
-                f"R:R 1:{plan['rr']:.2f}"
+                f"R:R 1:{calc_rr(pos['entry'], pos['sl'], pos['tp']):.2f}"
             )
         else:
             ref_side = "LONG" if price < vw else "SHORT"
-            plan = build_levels(ref_side, price, vw, SL_PCT)
+            plan = build_levels(ref_side, price, vw)
             reason = "کول‌داون" if in_cooldown else "WAIT"
             lvl = (
                 f"بدون ورود ({reason}) | سناریو {ref_side}: "
@@ -488,7 +385,7 @@ def main():
 
         cd_tag = ""
         if in_cooldown and pos is None:
-            rem_min = max(1, int((int(cd["until_ts"]) - max(now_ts, last_ts)) / 60))
+            rem_min = max(1, int((int(cd["until_ts"]) - now_ts) / 60))
             cd_tag = f" | ⏸ کول‌داون {rem_min}m"
 
         lines.append(
@@ -508,7 +405,8 @@ def main():
     )
     report = "\n".join(lines)
 
-    save_state(STATE_PATH, state)
+    if not args.dry_run:
+        save_state(STATE_PATH, state)
     print(report)
     if args.force_send or (not args.dry_run):
         send_tg(report)
