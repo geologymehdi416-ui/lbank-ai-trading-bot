@@ -24,7 +24,10 @@ SYMBOLS = [
     for s in os.getenv("SYMBOLS", "BTC_USDT,ETH_USDT,SOL_USDT").split(",")
     if s.strip()
 ]
-STATE_PATH = os.getenv("STATE_PATH", ".mini_bot_state_v3.json")
+STRATEGY = os.getenv("STRATEGY", "trend").lower()  # trend | reversion
+if STRATEGY not in ("trend", "reversion"):
+    raise SystemExit("STRATEGY must be trend or reversion")
+STATE_PATH = os.getenv("STATE_PATH_V4", f".mini_bot_state_v4_{STRATEGY}.json")
 
 COOLDOWN_SEC = int(os.getenv("COOLDOWN_SEC", "1800"))
 STALE_WARN_HOURS = float(os.getenv("STALE_WARN_HOURS", "2.0"))
@@ -213,8 +216,7 @@ def net_rr(entry: float, sl: float, tp: float) -> float:
     return max(0.0, abs(tp - entry) - cost) / risk if risk > 0 else 0.0
 
 
-def analyze(rows):
-    """Single source of truth for live trading and backtest."""
+def analyze_reversion(rows):
     price = rows[-1][3]
     vw = vwap(rows)
     atr, adx = atr_adx(rows)
@@ -320,6 +322,47 @@ def send_tg(text: str) -> bool:
     return False
 
 
+def ema(values, n: int):
+    e = values[0]
+    for v in values[1:]:
+        e += (v - e) * 2.0 / (n + 1)
+    return e
+
+
+def analyze_trend(rows):
+    """Breakout of the last 48 high-low range, in the direction of EMA100."""
+    price = rows[-1][3]
+    atr, adx = atr_adx(rows)
+    prior = rows[-49:-1]
+    trend = ema([r[3] for r in rows], 100)
+    side = "WAIT"
+    if price > max(r[1] for r in prior) and price > trend:
+        side = "LONG"
+    elif price < min(r[2] for r in prior) and price < trend:
+        side = "SHORT"
+    a = {"price": price, "vwap": vwap(rows), "adx": adx, "side": side, "plan": None, "why": ""}
+    if side == "WAIT":
+        a["why"] = "شکست معتبر نداریم"
+        return a
+    if adx < 20:
+        a["why"] = f"روند ضعیف (ADX {adx:.0f})"
+        return a
+    sign = 1 if side == "LONG" else -1
+    sl_dist = min(max(atr * 2.0, price * SL_MIN_PCT), price * SL_MAX_PCT)
+    sl, tp = price - sign * sl_dist, price + sign * 2.5 * sl_dist
+    rr = net_rr(price, sl, tp)
+    if rr < MIN_RR:
+        a["why"] = f"R:R کم ({rr:.2f})"
+    else:
+        a["plan"] = {"entry": price, "sl": sl, "tp": tp, "rr": rr}
+    return a
+
+
+def analyze(rows):
+    """Single source of truth for live trading and backtest."""
+    return analyze_trend(rows) if STRATEGY == "trend" else analyze_reversion(rows)
+
+
 def check_exit(pos, rows):
     """Return (outcome, net_r, ts) or None. SL wins if both hit in one candle."""
     last_eval = int(pos.get("last_eval_ts", pos["candle_ts"]))
@@ -334,7 +377,7 @@ def check_exit(pos, rows):
             outcome, px = "SL", sl
         elif (best - tp) * sign >= 0:
             outcome, px = "TP", tp
-        elif ts - pos["candle_ts"] >= MAX_HOLD_BARS * CANDLE_SEC:
+        elif ts - pos["candle_ts"] >= (96 if STRATEGY == "trend" else MAX_HOLD_BARS) * CANDLE_SEC:
             outcome, px = "TIME", c
         else:
             continue
@@ -403,17 +446,21 @@ def simulate(rows):
 
 
 def backtest(days: int):
-    everything = []
-    for sym in dict.fromkeys(SYMBOLS):
-        rows = fetch_history(sym, days)
-        if len(rows) < 200:
-            print(f"{sym}: داده کافی نیست (n={len(rows)})")
-            continue
-        trades = simulate(rows)
-        everything += trades
-        print(f"{sym} ({len(rows) / 96:.0f}d): {stats([r for _, r in trades])}")
-    ordered = [r for _, r in sorted(everything)]
-    print(f"کل (بدون محدودیت MAX_OPEN): {stats(ordered)}")
+    global STRATEGY
+    history = {sym: fetch_history(sym, days) for sym in dict.fromkeys(SYMBOLS)}
+    current = STRATEGY
+    for STRATEGY in ("reversion", "trend"):
+        print(f"\n=== {STRATEGY} ===")
+        everything = []
+        for sym, rows in history.items():
+            if len(rows) < 200:
+                print(f"{sym}: داده کافی نیست (n={len(rows)})")
+                continue
+            trades = simulate(rows)
+            everything += trades
+            print(f"{sym} ({len(rows) / 96:.0f}d): {stats([r for _, r in trades])}")
+        print(f"کل (بدون محدودیت MAX_OPEN): {stats([r for _, r in sorted(everything)])}")
+    STRATEGY = current
 
 
 def main():
@@ -431,7 +478,7 @@ def main():
     state = empty_state() if args.reset_state else load_state(STATE_PATH)
     cooldowns = state["cooldowns"]
     now_ts = int(time.time())
-    lines = ["<b>Mini VWAP Report (v3.0)</b>"]
+    lines = [f"<b>📊 Mini Bot v4 ({STRATEGY})</b>"]
     data = {s: fetch_klines(s) for s in dict.fromkeys(SYMBOLS)}
     closed_msgs = {}
 
