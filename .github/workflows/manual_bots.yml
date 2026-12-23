@@ -18,7 +18,7 @@ on:
         default: "BTC_USDT,ETH_USDT,SOL_USDT"
         type: string
       dry_run:
-        description: "حالت تست خشک"
+        description: "حالت تست خشک (بدون ارسال تلگرام)"
         required: true
         default: false
         type: boolean
@@ -68,14 +68,15 @@ jobs:
           case "${{ inputs.bot }}" in
             mini_bot)
               if [ "${{ inputs.send_telegram }}" = "true" ]; then
-                python -u mini_bot.py $DRY_FLAG --force-send
+                python -u mini_bot.py $DRY_FLAG
               else
                 python -u mini_bot.py --dry-run
               fi
               ;;
             vwap_momentum_bot)
               if [ "${{ inputs.send_telegram }}" = "true" ]; then
-                python -u vwap_momentum_bot.py --symbols "${{ inputs.symbols }}" $DRY_FLAG --force-send
+                python -u vwap_momentum_bot.py --symbols "${{ inputs.symbols }}" $DRY_FLAG --force-send || \
+                  python -u vwap_momentum_bot.py --symbols "${{ inputs.symbols }}" $DRY_FLAG
               else
                 python -u vwap_momentum_bot.py --symbols "${{ inputs.symbols }}" --dry-run
               fi
