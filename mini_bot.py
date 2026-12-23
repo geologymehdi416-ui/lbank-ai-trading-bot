@@ -24,11 +24,19 @@ SYMBOLS = [
     for s in os.getenv("SYMBOLS", "BTC_USDT,ETH_USDT,SOL_USDT").split(",")
     if s.strip()
 ]
-STATE_PATH = os.getenv("STATE_PATH", ".mini_bot_state_v2.json")
+STATE_PATH = os.getenv("STATE_PATH", ".mini_bot_state_v3.json")
 
 COOLDOWN_SEC = int(os.getenv("COOLDOWN_SEC", "1800"))
 STALE_WARN_HOURS = float(os.getenv("STALE_WARN_HOURS", "2.0"))
-SL_PCT = float(os.getenv("SL_PCT", "0.01"))
+ATR_MULT = float(os.getenv("ATR_MULT", "1.5"))  # SL = ATR * mult
+SL_MIN_PCT = float(os.getenv("SL_MIN_PCT", "0.004"))
+SL_MAX_PCT = float(os.getenv("SL_MAX_PCT", "0.02"))
+MIN_RR = float(os.getenv("MIN_RR", "1.0"))  # net of costs
+ADX_MAX = float(os.getenv("ADX_MAX", "25"))  # skip trending markets
+COST_PCT = float(os.getenv("COST_PCT", "0.0012"))  # round-trip fee + slippage
+MAX_HOLD_BARS = int(os.getenv("MAX_HOLD_BARS", "32"))
+MAX_OPEN = int(os.getenv("MAX_OPEN", "2"))  # correlated-risk limit
+MAX_ENTRY_DELAY_SEC = int(os.getenv("MAX_ENTRY_DELAY_SEC", "300"))
 ENTRY_BAND_PCT = float(os.getenv("ENTRY_BAND_PCT", "0.004"))
 
 CANDLE_SEC = 900  # 15m
@@ -46,7 +54,7 @@ def _http_get_json(url: str, timeout: int = 12):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/2.0)",
+            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/3.0)",
             "Accept": "application/json",
         },
     )
@@ -176,19 +184,56 @@ def vwap(rows, n: int = 64):
     return (pv / vv) if vv > 0 else sub[-1][3]
 
 
-def calc_rr(entry: float, sl: float, tp: float) -> float:
-    risk = abs(entry - sl)
-    return (abs(tp - entry) / risk) if risk > 0 else 0.0
+def atr_adx(rows, n: int = 14):
+    """Wilder ATR and ADX."""
+    atr = plus = minus = adx = 0.0
+    count = 0
+    for i in range(1, len(rows)):
+        _, h, l, _, _ = rows[i]
+        _, ph, pl, pc, _ = rows[i - 1]
+        tr = max(h - l, abs(h - pc), abs(l - pc))
+        up, down = h - ph, pl - l
+        pdm = up if up > down and up > 0 else 0.0
+        mdm = down if down > up and down > 0 else 0.0
+        k = 1.0 / min(i, n)
+        atr += (tr - atr) * k
+        plus += (pdm - plus) * k
+        minus += (mdm - minus) * k
+        if i >= n:
+            total = plus + minus
+            dx = 100.0 * abs(plus - minus) / total if total > 0 else 0.0
+            count += 1
+            adx += (dx - adx) / min(count, n)
+    return atr, adx
 
 
-def build_levels(side: str, price: float, vw: float, sl_pct: float = SL_PCT):
-    if side == "LONG":
-        sl = price * (1.0 - sl_pct)
-    elif side == "SHORT":
-        sl = price * (1.0 + sl_pct)
+def net_rr(entry: float, sl: float, tp: float) -> float:
+    cost = entry * COST_PCT
+    risk = abs(entry - sl) + cost
+    return max(0.0, abs(tp - entry) - cost) / risk if risk > 0 else 0.0
+
+
+def analyze(rows):
+    """Single source of truth for live trading and backtest."""
+    price = rows[-1][3]
+    vw = vwap(rows)
+    atr, adx = atr_adx(rows)
+    dist = price / vw - 1.0
+    side = "LONG" if dist < -ENTRY_BAND_PCT else ("SHORT" if dist > ENTRY_BAND_PCT else "WAIT")
+    a = {"price": price, "vwap": vw, "adx": adx, "side": side, "plan": None, "why": ""}
+    if side == "WAIT":
+        a["why"] = "نزدیک VWAP"
+        return a
+    sl_dist = min(max(atr * ATR_MULT, price * SL_MIN_PCT), price * SL_MAX_PCT)
+    sl = price - sl_dist if side == "LONG" else price + sl_dist
+    rr = net_rr(price, sl, vw)
+    if adx > ADX_MAX:
+        a["why"] = f"بازار رونددار (ADX {adx:.0f})"
+    elif rr < MIN_RR:
+        a["why"] = f"R:R کم ({rr:.2f})"
     else:
-        return None
-    return {"entry": price, "sl": sl, "tp": vw, "rr": calc_rr(price, sl, vw)}
+        a["plan"] = {"entry": price, "sl": sl, "tp": vw, "rr": rr}
+    return a
 
 
 def fmt_ts(ts: int) -> str:
@@ -276,21 +321,99 @@ def send_tg(text: str) -> bool:
 
 
 def check_exit(pos, rows):
-    """Return (outcome, r) or None. If SL and TP share a candle, SL wins."""
-    last_eval = int(pos.get("last_eval_ts", pos.get("candle_ts", 0)))
-    tp_r = calc_rr(pos["entry"], pos["sl"], pos["tp"])
-    for ts, h, l, _, _ in rows:
+    """Return (outcome, net_r, ts) or None. SL wins if both hit in one candle."""
+    last_eval = int(pos.get("last_eval_ts", pos["candle_ts"]))
+    entry, sl, tp = pos["entry"], pos["sl"], pos["tp"]
+    sign = 1 if pos["side"] == "LONG" else -1
+    risk = abs(entry - sl) + entry * COST_PCT
+    for ts, h, l, c, _ in rows:
         if ts <= last_eval:
             continue
-        if pos["side"] == "LONG":
-            hit_sl, hit_tp = l <= pos["sl"], h >= pos["tp"]
+        worst, best = (l, h) if sign > 0 else (h, l)
+        if (worst - sl) * sign <= 0:
+            outcome, px = "SL", sl
+        elif (best - tp) * sign >= 0:
+            outcome, px = "TP", tp
+        elif ts - pos["candle_ts"] >= MAX_HOLD_BARS * CANDLE_SEC:
+            outcome, px = "TIME", c
         else:
-            hit_sl, hit_tp = h >= pos["sl"], l <= pos["tp"]
-        if hit_sl:
-            return "SL", -1.0
-        if hit_tp:
-            return "TP", tp_r
+            continue
+        return outcome, ((px - entry) * sign - entry * COST_PCT) / risk, ts
     return None
+
+
+def stats(rs):
+    if not rs:
+        return "معامله‌ای نیست"
+    wins = [r for r in rs if r > 0]
+    loss = -sum(r for r in rs if r <= 0)
+    eq = peak = dd = 0.0
+    for r in rs:
+        eq += r
+        peak = max(peak, eq)
+        dd = max(dd, peak - eq)
+    pf = f"{sum(wins) / loss:.2f}" if loss > 0 else "∞"
+    return (
+        f"n={len(rs)} | برد={100 * len(wins) / len(rs):.0f}% | R={eq:+.2f} | "
+        f"میانگین={eq / len(rs):+.3f} | PF={pf} | MaxDD={dd:.2f}R"
+    )
+
+
+def fetch_history(sym: str, days: int):
+    inst = f"{sym.split('_')[0]}-USDT-SWAP"
+    need, after, raw = days * 96, None, []
+    while len(raw) < need:
+        params = {"instId": inst, "bar": "15m", "limit": 100}
+        if after:
+            params["after"] = after
+        url = f"{OKX_BASE}/api/v5/market/history-candles?" + urllib.parse.urlencode(params)
+        try:
+            batch = _http_get_json(url).get("data") or []
+        except Exception as e:
+            print(f"[HISTORY ERR {sym}] {e}")
+            break
+        if not batch:
+            break
+        raw.extend(batch)
+        after = batch[-1][0]
+        time.sleep(0.15)
+    dedup = {}
+    for x in raw:
+        ts = int(x[0]) // 1000
+        if ts + CANDLE_SEC <= time.time():
+            dedup[ts] = (ts, float(x[2]), float(x[3]), float(x[4]), float(x[5]))
+    return [dedup[k] for k in sorted(dedup)]
+
+
+def simulate(rows):
+    """Walk forward candle by candle. Returns [(exit_ts, net_r)]."""
+    trades, pos, free_at = [], None, 0
+    for i in range(119, len(rows)):
+        ts = rows[i][0]
+        if pos:
+            done = check_exit(pos, [rows[i]])
+            if done:
+                trades.append((done[2], done[1]))
+                pos, free_at = None, ts + CANDLE_SEC + COOLDOWN_SEC
+        if pos is None and ts + CANDLE_SEC >= free_at:
+            a = analyze(rows[i - 119 : i + 1])
+            if a["plan"]:
+                pos = {**a["plan"], "side": a["side"], "candle_ts": ts}
+    return trades
+
+
+def backtest(days: int):
+    everything = []
+    for sym in dict.fromkeys(SYMBOLS):
+        rows = fetch_history(sym, days)
+        if len(rows) < 200:
+            print(f"{sym}: داده کافی نیست (n={len(rows)})")
+            continue
+        trades = simulate(rows)
+        everything += trades
+        print(f"{sym} ({len(rows) / 96:.0f}d): {stats([r for _, r in trades])}")
+    ordered = [r for _, r in sorted(everything)]
+    print(f"کل (بدون محدودیت MAX_OPEN): {stats(ordered)}")
 
 
 def main():
@@ -298,117 +421,82 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="do not save or send")
     ap.add_argument("--force-send", action="store_true")
     ap.add_argument("--reset-state", action="store_true")
+    ap.add_argument("--backtest", type=int, metavar="DAYS")
     args = ap.parse_args()
 
+    if args.backtest:
+        backtest(args.backtest)
+        return
+
     state = empty_state() if args.reset_state else load_state(STATE_PATH)
-    cooldowns = state.setdefault("cooldowns", {})
+    cooldowns = state["cooldowns"]
     now_ts = int(time.time())
-    lines = ["<b>Mini VWAP Report (v2.0 - SWAP)</b>"]
-    stale_items = []
+    lines = ["<b>Mini VWAP Report (v3.0)</b>"]
+    data = {s: fetch_klines(s) for s in dict.fromkeys(SYMBOLS)}
+    closed_msgs = {}
 
-    for sym in dict.fromkeys(SYMBOLS):
-        rows, src = fetch_klines(sym)
-        if len(rows) < 30:
-            lines.append(f"• {html.escape(sym)}: داده ناقص (n={len(rows)})")
-            continue
-
-        last_ts, _, _, price, _ = rows[-1]
-        age_hours = (now_ts - (last_ts + CANDLE_SEC)) / 3600.0
-        if age_hours > STALE_WARN_HOURS:
-            stale_items.append(f"{sym}={age_hours:.1f}h({src})")
-
-        vw = vwap(rows)
-        low_band = vw * (1.0 - ENTRY_BAND_PCT)
-        high_band = vw * (1.0 + ENTRY_BAND_PCT)
-        side = "LONG" if price < low_band else ("SHORT" if price > high_band else "WAIT")
-
-        still = []
-        closed_now_msg = None
-        for p in state["open"]:
-            if p["symbol"] != sym:
-                still.append(p)
-                continue
-            closed = check_exit(p, rows)
-            if closed:
-                outcome, r = closed
-                state["closed"].append(
-                    {**p, "outcome": outcome, "r": r, "closed_ts": now_ts}
-                )
-                cooldowns[sym] = {
-                    "until_ts": now_ts + COOLDOWN_SEC,
-                    "side": p["side"],
-                    "outcome": outcome,
-                }
-                closed_now_msg = f"بسته شد: <b>{outcome}</b> ({r:+.2f}R)"
-            else:
-                p["last_eval_ts"] = max(last_ts, int(p.get("last_eval_ts", 0)))
-                still.append(p)
-        state["open"] = still
-
-        cd = cooldowns.get(sym)
-        in_cooldown = bool(cd and int(cd.get("until_ts", 0)) > now_ts)
-
-        pos = next((x for x in state["open"] if x["symbol"] == sym), None)
-        if side in ("LONG", "SHORT") and pos is None and not in_cooldown:
-            plan = build_levels(side, price, vw)
-            pos = {
-                "symbol": sym,
-                "side": side,
-                "entry": plan["entry"],
-                "sl": plan["sl"],
-                "tp": plan["tp"],
-                "candle_ts": last_ts,
-                "last_eval_ts": last_ts,
-                "ts": now_ts,
-                "src": src,
-            }
-            state["open"].append(pos)
-
-        if pos:
-            lvl = (
-                f"فعال ({pos['side']}): "
-                f"ورود {fmt_px(pos['entry'])} | "
-                f"SL {fmt_px(pos['sl'])} | "
-                f"TP {fmt_px(pos['tp'])} | "
-                f"R:R 1:{calc_rr(pos['entry'], pos['sl'], pos['tp']):.2f}"
-            )
+    # Close positions first so MAX_OPEN does not depend on symbol order
+    still = []
+    for p in state["open"]:
+        rows = data.get(p["symbol"], ([], ""))[0]
+        done = check_exit(p, rows)
+        if done:
+            outcome, r, _ = done
+            state["closed"].append({**p, "outcome": outcome, "r": r, "closed_ts": now_ts})
+            cooldowns[p["symbol"]] = {"until_ts": now_ts + COOLDOWN_SEC}
+            closed_msgs[p["symbol"]] = f"بسته شد: <b>{outcome}</b> ({r:+.2f}R)"
         else:
-            ref_side = "LONG" if price < vw else "SHORT"
-            plan = build_levels(ref_side, price, vw)
-            reason = "کول‌داون" if in_cooldown else "WAIT"
-            lvl = (
-                f"بدون ورود ({reason}) | سناریو {ref_side}: "
-                f"ورود {fmt_px(plan['entry'])} | "
-                f"SL {fmt_px(plan['sl'])} | "
-                f"TP {fmt_px(plan['tp'])}"
+            if rows:
+                p["last_eval_ts"] = max(rows[-1][0], p.get("last_eval_ts", 0))
+            still.append(p)
+    state["open"] = still
+
+    for sym, (rows, src) in data.items():
+        name = html.escape(sym)
+        if len(rows) < 120:
+            lines.append(f"• {name}: داده ناقص (n={len(rows)})")
+        else:
+            a = analyze(rows)
+            last_ts = rows[-1][0]
+            delay = now_ts - (last_ts + CANDLE_SEC)
+            pos = next((x for x in state["open"] if x["symbol"] == sym), None)
+            why = a["why"]
+            if pos is None and a["plan"]:
+                if cooldowns.get(sym, {}).get("until_ts", 0) > now_ts:
+                    why = "کول‌داون"
+                elif delay > MAX_ENTRY_DELAY_SEC:
+                    why = f"سیگنال دیر شده ({delay // 60}m)"
+                elif len(state["open"]) >= MAX_OPEN:
+                    why = "سقف پوزیشن باز"
+                else:
+                    pos = {
+                        **a["plan"], "symbol": sym, "side": a["side"],
+                        "candle_ts": last_ts, "last_eval_ts": last_ts,
+                        "ts": now_ts, "src": src,
+                    }
+                    state["open"].append(pos)
+            if pos:
+                lvl = (
+                    f"فعال ({pos['side']}): ورود {fmt_px(pos['entry'])} | "
+                    f"SL {fmt_px(pos['sl'])} | TP {fmt_px(pos['tp'])} | "
+                    f"R:R خالص 1:{net_rr(pos['entry'], pos['sl'], pos['tp']):.2f}"
+                )
+            else:
+                lvl = f"بدون ورود: {why}"
+            lines.append(
+                f"• <b>{name}</b> [{src}]: {fmt_px(a['price'])} | VWAP {fmt_px(a['vwap'])} | "
+                f"ADX {a['adx']:.0f} | <b>{a['side']}</b> <i>({fmt_ts(last_ts)})</i>\n  └ {lvl}"
             )
+        if sym in closed_msgs:
+            lines.append(f"  └ {closed_msgs[sym]}")
 
-        cd_tag = ""
-        if in_cooldown and pos is None:
-            rem_min = max(1, int((int(cd["until_ts"]) - now_ts) / 60))
-            cd_tag = f" | ⏸ کول‌داون {rem_min}m"
-
-        lines.append(
-            f"• <b>{html.escape(sym)}</b> [{src}]: {fmt_px(price)} | VWAP {fmt_px(vw)} | "
-            f"<b>{side}</b> <i>({fmt_ts(last_ts)})</i>{cd_tag}\n"
-            f"  └ {lvl}"
-        )
-        if closed_now_msg:
-            lines.append(f"  └ {closed_now_msg}")
-
-    if stale_items:
-        lines.append("⚠️ تاخیر کندل: " + ", ".join(stale_items))
-
-    total_r = sum(float(x.get("r", 0.0)) for x in state["closed"])
-    lines.append(
-        f"ژورنال: باز={len(state['open'])} | بسته={len(state['closed'])} | R={total_r:+.2f}"
-    )
+    lines.append(f"ژورنال: باز={len(state['open'])} | {stats([x['r'] for x in state['closed']])}")
     report = "\n".join(lines)
 
     if not args.dry_run:
         save_state(STATE_PATH, state)
     print(report)
-    if args.force_send or (not args.dry_run):
+    if args.force_send or not args.dry_run:
         send_tg(report)
 
 
