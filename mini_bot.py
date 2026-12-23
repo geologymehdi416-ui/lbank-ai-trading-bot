@@ -16,6 +16,10 @@ import urllib.request
 
 BASE = os.getenv("LBANK_BASE_URL", "https://api.lbkex.com").rstrip("/")
 BINANCE_BASE = os.getenv("BINANCE_BASE_URL", "https://api.binance.com").rstrip("/")
+OKX_BASE = os.getenv("OKX_BASE_URL", "https://www.okx.com").rstrip("/")
+KRAKEN_BASE = os.getenv("KRAKEN_BASE_URL", "https://api.kraken.com").rstrip("/")
+COINGECKO_BASE = os.getenv("COINGECKO_BASE_URL", "https://api.coingecko.com").rstrip("/")
+
 SYMBOLS = [
     s.strip().upper()
     for s in os.getenv("SYMBOLS", "BTC_USDT,ETH_USDT,SOL_USDT").split(",")
@@ -23,17 +27,54 @@ SYMBOLS = [
 ]
 STATE_PATH = os.getenv("STATE_PATH", ".mini_bot_state_v2.json")
 
+CG_IDS = {
+    "BTC": "bitcoin",
+    "ETH": "ethereum",
+    "SOL": "solana",
+    "XRP": "ripple",
+    "DOGE": "dogecoin",
+    "BNB": "binancecoin",
+    "ADA": "cardano",
+    "AVAX": "avalanche-2",
+    "LINK": "chainlink",
+    "TON": "the-open-network",
+}
+
+KRAKEN_PAIRS = {
+    "BTC": "XBTUSDT",
+    "ETH": "ETHUSDT",
+    "SOL": "SOLUSDT",
+    "XRP": "XRPUSDT",
+    "DOGE": "DOGEUSDT",
+}
+
 
 def _http_get_json(url: str, timeout: int = 12):
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "mini-bot/1.6", "Accept": "application/json"},
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/1.7)",
+            "Accept": "application/json",
+        },
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
-def _normalize_rows(rows):
+def _finalize_rows(dedup: dict):
+    rows = [dedup[k] for k in sorted(dedup)]
+    return rows[-120:]
+
+
+def fetch_lbank_klines(sym: str, tf: str = "minute15", size: int = 120):
+    params = {"symbol": sym.lower(), "size": size, "type": tf}
+    url = f"{BASE}/v2/kline.do?" + urllib.parse.urlencode(params)
+    try:
+        data = _http_get_json(url)
+    except Exception as e:
+        print(f"[LBANK KLINE ERR {sym}] {e}")
+        return []
+    rows = data.get("data") if isinstance(data, dict) else []
     dedup = {}
     for x in rows or []:
         if not isinstance(x, (list, tuple)) or len(x) < 6:
@@ -48,22 +89,66 @@ def _normalize_rows(rows):
             dedup[ts] = (ts, h, l, c, v)
         except Exception:
             continue
-    return [dedup[k] for k in sorted(dedup)]
+    return _finalize_rows(dedup)
 
 
-def fetch_lbank_klines(sym: str, tf: str = "minute15", size: int = 120):
-    params = {"symbol": sym.lower(), "size": size, "type": tf}
-    url = f"{BASE}/v2/kline.do?" + urllib.parse.urlencode(params)
+def fetch_okx_klines(sym: str, bar: str = "15m", limit: int = 120):
+    base = sym.split("_")[0].upper()
+    inst = f"{base}-USDT"
+    url = f"{OKX_BASE}/api/v5/market/candles?" + urllib.parse.urlencode(
+        {"instId": inst, "bar": bar, "limit": limit}
+    )
     try:
-        data = _http_get_json(url, timeout=12)
+        data = _http_get_json(url)
     except Exception as e:
-        print(f"[LBANK KLINE ERR {sym}] {e}")
+        print(f"[OKX KLINE ERR {sym}] {e}")
         return []
     rows = data.get("data") if isinstance(data, dict) else []
-    norm = _normalize_rows(rows)
-    if not norm:
-        print(f"[LBANK KLINE EMPTY {sym}] keys={list(data.keys()) if isinstance(data, dict) else type(data)}")
-    return norm
+    dedup = {}
+    for x in rows or []:
+        if not isinstance(x, list) or len(x) < 6:
+            continue
+        try:
+            ts = int(float(x[0]))
+            if ts > 10**11:
+                ts //= 1000
+            h, l, c, v = float(x[2]), float(x[3]), float(x[4]), float(x[5])
+            if min(h, l, c) <= 0 or h < l or v < 0:
+                continue
+            dedup[ts] = (ts, h, l, c, v)
+        except Exception:
+            continue
+    return _finalize_rows(dedup)
+
+
+def fetch_kraken_klines(sym: str, interval: int = 15):
+    base = sym.split("_")[0].upper()
+    pair = KRAKEN_PAIRS.get(base, f"{base}USDT")
+    url = f"{KRAKEN_BASE}/0/public/OHLC?" + urllib.parse.urlencode(
+        {"pair": pair, "interval": interval}
+    )
+    try:
+        data = _http_get_json(url)
+    except Exception as e:
+        print(f"[KRAKEN KLINE ERR {sym}] {e}")
+        return []
+    res = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(res, dict):
+        return []
+    series = next((v for k, v in res.items() if k != "last" and isinstance(v, list)), [])
+    dedup = {}
+    for x in series:
+        if not isinstance(x, list) or len(x) < 7:
+            continue
+        try:
+            ts = int(float(x[0]))
+            h, l, c, v = float(x[2]), float(x[3]), float(x[4]), float(x[6])
+            if min(h, l, c) <= 0 or h < l or v < 0:
+                continue
+            dedup[ts] = (ts, h, l, c, v)
+        except Exception:
+            continue
+    return _finalize_rows(dedup)
 
 
 def fetch_binance_klines(sym: str, interval: str = "15m", limit: int = 120):
@@ -72,7 +157,7 @@ def fetch_binance_klines(sym: str, interval: str = "15m", limit: int = 120):
         {"symbol": pair, "interval": interval, "limit": limit}
     )
     try:
-        data = _http_get_json(url, timeout=12)
+        data = _http_get_json(url)
     except Exception as e:
         print(f"[BINANCE KLINE ERR {sym}] {e}")
         return []
@@ -92,23 +177,44 @@ def fetch_binance_klines(sym: str, interval: str = "15m", limit: int = 120):
             dedup[ts] = (ts, h, l, c, v)
         except Exception:
             continue
-    return [dedup[k] for k in sorted(dedup)]
+    return _finalize_rows(dedup)
 
 
-def fetch_klines(sym: str):
-    rows = fetch_lbank_klines(sym)
-    if len(rows) >= 30:
-        return rows, "LBank"
-    fb = fetch_binance_klines(sym)
-    if len(fb) >= 30:
-        return fb, "Binance"
-    return (rows if len(rows) >= len(fb) else fb), "Fallback"
+def fetch_coingecko_klines(sym: str):
+    base = sym.split("_")[0].upper()
+    coin_id = CG_IDS.get(base)
+    if not coin_id:
+        return []
+    url = f"{COINGECKO_BASE}/api/v3/coins/{coin_id}/market_chart?" + urllib.parse.urlencode(
+        {"vs_currency": "usd", "days": "1"}
+    )
+    try:
+        data = _http_get_json(url)
+    except Exception as e:
+        print(f"[CG KLINE ERR {sym}] {e}")
+        return []
+    prices = data.get("prices") if isinstance(data, dict) else []
+    dedup = {}
+    for pt in prices or []:
+        if not isinstance(pt, list) or len(pt) < 2:
+            continue
+        try:
+            ts = int(float(pt[0]))
+            if ts > 10**11:
+                ts //= 1000
+            px = float(pt[1])
+            if px <= 0:
+                continue
+            dedup[ts] = (ts, px, px, px, 1.0)
+        except Exception:
+            continue
+    return _finalize_rows(dedup)
 
 
 def fetch_ticker(sym: str):
     url = f"{BASE}/v2/ticker/24hr.do?" + urllib.parse.urlencode({"symbol": sym.lower()})
     try:
-        data = _http_get_json(url, timeout=12)
+        data = _http_get_json(url)
         rows = data.get("data") if isinstance(data, dict) else None
         if isinstance(rows, list) and rows:
             t = rows[0].get("ticker") if isinstance(rows[0], dict) else rows[0]
@@ -117,6 +223,30 @@ def fetch_ticker(sym: str):
     except Exception as e:
         print(f"[TICKER ERR {sym}] {e}")
     return None
+
+
+def fetch_klines(sym: str):
+    providers = [
+        ("LBank", lambda: fetch_lbank_klines(sym)),
+        ("OKX", lambda: fetch_okx_klines(sym)),
+        ("Kraken", lambda: fetch_kraken_klines(sym)),
+        ("Binance", lambda: fetch_binance_klines(sym)),
+        ("CoinGecko", lambda: fetch_coingecko_klines(sym)),
+    ]
+    best_rows, best_src = [], "None"
+    for name, fn in providers:
+        rows = fn()
+        if len(rows) >= 30:
+            return rows, name
+        if len(rows) > len(best_rows):
+            best_rows, best_src = rows, name
+
+    px = fetch_ticker(sym)
+    if px:
+        now_ts = int(time.time())
+        synth = [(now_ts - (30 - i) * 900, px, px, px, 1.0) for i in range(30)]
+        return synth, "TickerSynth"
+    return best_rows, best_src
 
 
 def vwap(rows, n: int = 64):
@@ -211,20 +341,14 @@ def main():
 
     state = {"open": [], "closed": []} if args.reset_state else load_state(STATE_PATH)
     now_ts = int(time.time())
-    lines = ["<b>Mini VWAP Report (v1.6)</b>"]
+    lines = ["<b>Mini VWAP Report (v1.7)</b>"]
     stale_ages = []
     sources_used = set()
 
     for sym in dict.fromkeys(SYMBOLS):
         rows, src = fetch_klines(sym)
         if len(rows) < 30:
-            px = fetch_ticker(sym)
-            if px:
-                lines.append(
-                    f"• <b>{html.escape(sym)}</b>: {fmt_px(px)} | کندل ناقص (n={len(rows)})"
-                )
-            else:
-                lines.append(f"• {html.escape(sym)}: داده ناقص (n={len(rows)})")
+            lines.append(f"• {html.escape(sym)}: داده ناقص (n={len(rows)})")
             continue
 
         sources_used.add(src)
