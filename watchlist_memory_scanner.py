@@ -31,7 +31,7 @@ from signal_scanner import (
 
 def split_message(report: str, limit: int = 3800) -> List[str]:
     """Compatibility wrapper around signal_scanner's block-based splitter."""
-    return split_telegram_blocks(report.split("\\n\\n"), limit=limit)
+    return split_telegram_blocks(report.split("\n\n"), limit=limit)
 
 
 log = logging.getLogger("watchlist_memory_scanner")
@@ -410,14 +410,100 @@ def evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     }
 
 
+def _direction_diagnostics(data: Dict[str, Any], side: str, price: float, pen: float,
+                          pd: Any) -> Dict[str, Any]:
+    """Explain each ICT/LIT confirmation stage without weakening entry filters."""
+    sweep = None
+    sweep_tf = None
+    for tf in ("15m", "5m"):
+        try:
+            candidate = detect_sweep(data[tf], side, 24, pen)
+        except Exception:
+            candidate = None
+        if candidate:
+            sweep, sweep_tf = candidate, tf
+            break
+    mss = None
+    if sweep:
+        for tf in (sweep_tf, "5m" if sweep_tf == "15m" else "15m"):
+            try:
+                mss = detect_displacement_mss(data[tf], side, sweep)
+            except Exception:
+                mss = None
+            if mss:
+                break
+    lit = detect_lit_inducement(data["15m"], side, 24, pen) or detect_lit_inducement(data["5m"], side, 24, pen)
+    try:
+        zone = pick_ict_zone([data["15m"], data["5m"]], side, price)
+    except Exception:
+        zone = None
+    return {"side": side, "sweep": sweep, "sweep_tf": sweep_tf,
+            "mss": mss, "lit": lit, "zone": zone,
+            "pd_zone": (pd or {}).get("zone") if isinstance(pd, dict) else None,
+            "fvg": (lit or {}).get("fvg")}
+
+
+def _trend_fa(value: Any) -> str:
+    return {"UP": "صعودی", "DOWN": "نزولی", "RANGE": "خنثی/رنج"}.get(str(value), str(value or "نامشخص"))
+
+
+def _price_range(obj: Any) -> str:
+    if not isinstance(obj, dict):
+        return ""
+    vals = [obj.get(k) for k in ("bottom", "top")]
+    if all(finite(v) and float(v) > 0 for v in vals):
+        return f"{fmt_price(float(vals[0]))} تا {fmt_price(float(vals[1]))}"
+    return ""
+
+
+def build_full_diagnostics(raw: Dict[str, Any]) -> Dict[str, Any]:
+    data, price = raw.get("D") or {}, float(raw.get("price") or 0)
+    if not data or price <= 0:
+        return {"diagnostic_error": "داده چندتایم‌فریمی در دسترس نیست"}
+    trends = {tf: data.get(tf, {}).get("trend", "-") for tf in ("4h", "1h", "15m", "5m")}
+    mom = candle_momentum(data)
+    pd = premium_discount(data, price)
+    pen = float((raw.get("prof") or {}).get("sweep_pen_atr", 0.06))
+    dirs = {side: _direction_diagnostics(data, side, price, pen, pd) for side in ("LONG", "SHORT")}
+    return {"trends_all": trends, "momentum": round(mom, 2), "pd": pd,
+            "long_diag": dirs["LONG"], "short_diag": dirs["SHORT"],
+            "source": raw.get("source", "LBank")}
+
+
+def _diagnostic_lines(side: str, diag: Dict[str, Any]) -> List[str]:
+    label = "سناریوی LONG" if side == "LONG" else "سناریوی SHORT"
+    lit, sweep, mss, zone, fvg = (diag.get(k) for k in ("lit", "sweep", "mss", "zone", "fvg"))
+    lines = [f"  ◦ <b>{label}</b>"]
+    lines.append(f"  ◦ Sweep: {'تأیید' if (lit or sweep) else 'هنوز تأیید نشده'}" +
+                 (f" ({(lit or {}).get('tf') or diag.get('sweep_tf')})" if (lit or sweep) else ""))
+    lines.append(f"  ◦ Displacement/MSS: {'تأیید' if (lit or mss) else 'تأیید نشده'}" +
+                 (f" ({(lit or {}).get('tf') or (mss or {}).get('tf', '?')})" if (lit or mss) else ""))
+    lines.append(f"  ◦ LIT: {'تأیید ' + str(lit.get('quality', '')) if lit else 'کامل نشده'}")
+    lines.append(f"  ◦ FVG: {_price_range(fvg) if fvg else 'معتبر/پس از جابه‌جایی شناسایی نشد'}")
+    lines.append(f"  ◦ ناحیه ICT/OB: {zone.get('kind', 'شناسایی نشد') if isinstance(zone, dict) else 'شناسایی نشد'}" +
+                 (f" | {_price_range(zone)}" if _price_range(zone) else ""))
+    missing = []
+    if not (lit or sweep): missing.append("Sweep نقدینگی")
+    if not (lit or mss): missing.append("Displacement و MSS پس از Sweep")
+    if not lit: missing.append("توالی کامل LIT")
+    if not fvg: missing.append("FVG قابل استفاده")
+    lines.append("  ◦ موارد باقی‌مانده: " + ("؛ ".join(missing) if missing else "توالی LIT تأیید شده؛ بررسی هندسه ورود و ریسک لازم است"))
+    return lines
+
+
 def compact_snapshot(raw: Dict[str, Any]) -> Dict[str, Any]:
-    data = raw["D"]
+    data = raw.get("D") or {}
     plan = evaluate_setup(raw) or {}
     sweep, lit = plan.get("sweep") or {}, plan.get("lit") or {}
+    diagnostics = build_full_diagnostics(raw) if data else {"diagnostic_error": "داده تفصیلی در دسترس نیست"}
+    trends = diagnostics.get("trends_all") or {tf: data.get(tf, {}).get("trend", "-") for tf in ("4h", "1h", "15m", "5m")}
     return {
         "symbol": raw["symbol"], "price": round(float(raw["price"]), 10),
         "source": raw.get("source", "LBank"),
-        "trends": {tf: data[tf]["trend"] for tf in ("4h", "1h", "15m")},
+        "trends": {tf: trends.get(tf, "-") for tf in ("4h", "1h", "15m")},
+        "trends_all": trends, "momentum": diagnostics.get("momentum"),
+        "pd_zone": (diagnostics.get("pd") or {}).get("zone") if isinstance(diagnostics.get("pd"), dict) else None,
+        "long_diag": diagnostics.get("long_diag", {}), "short_diag": diagnostics.get("short_diag", {}),
         "has_setup": bool(plan), "side": plan.get("side"),
         "entry": round(float(plan["entry"]), 10) if plan.get("entry") is not None else None,
         "sl": round(float(plan["sl"]), 10) if plan.get("sl") is not None else None,
@@ -433,7 +519,7 @@ def diff_memory(previous: Optional[Dict[str, Any]], current: Dict[str, Any]) -> 
     if not previous:
         return ["ثبت اولیه در حافظه"]
     changes = []
-    if previous.get("trends") != current.get("trends"):
+    if previous.get("trends_all", previous.get("trends")) != current.get("trends_all", current.get("trends")):
         changes.append(f"تغییر روندها: {previous.get('trends')} ← {current.get('trends')}")
     if previous.get("has_setup") and not current.get("has_setup"):
         changes.append("ستاپ قبلی دیگر تایید نمی‌شود")
@@ -452,29 +538,33 @@ def format_report(items: List[Dict[str, Any]], only_changed: bool = False) -> st
     shown = [item for item in items if item["changes"] or not only_changed]
     active = sum(bool(item["curr"].get("has_setup")) for item in items)
     lines = [
-        f"🧠 <b>گزارش واچ‌لیست + LIT چندمرحله‌ای</b> — {local_now()}",
-        f"تحت نظر: <b>{len(items)}</b> | ستاپ تاییدشده: <b>{active}</b> | نمایش: <b>{len(shown)}</b>",
+        f"🧠 <b>گزارش جامع واچ‌لیست + ICT/SMC/LIT</b> — {local_now()}",
+        f"تحت نظر: <b>{len(items)}</b> | ستاپ تأییدشده: <b>{active}</b> | نمایش: <b>{len(shown)}</b>",
+        "ℹ️ تحلیل بر اساس کندل‌های بسته‌شده است؛ این گزارش سفارش ثبت نمی‌کند.",
     ]
     if not shown:
         return "\n".join(lines + ["", "⏸ تغییر تازه‌ای ثبت نشد."])
     for item in shown:
         curr, changes = item["curr"], item["changes"]
-        lines += ["", f"📌 <b>{html.escape(curr['symbol'])}</b> | قیمت <code>{fmt_price(float(curr['price']))}</code>"]
-        lines.append("• " + html.escape(" | ".join(changes or ["بدون تغییر"])))
-        trends = curr.get("trends", {})
-        lines.append(f"• روندها: 4H {trends.get('4h')} | 1H {trends.get('1h')} | 15m {trends.get('15m')}")
+        lines += ["", "━━━━━━━━━━━━━━━━━━",
+                  f"📌 <b>{html.escape(curr['symbol'])}</b> | قیمت <code>{fmt_price(float(curr['price']))}</code>",
+                  f"• منبع داده: {html.escape(str(curr.get('source', 'LBank')))}",
+                  "• تغییرات حافظه: " + html.escape(" | ".join(changes or ["بدون تغییر"]))]
+        trends = curr.get("trends_all") or curr.get("trends", {})
+        lines.append("• روند چندتایم‌فریمی: " + " | ".join(
+            f"{tf}: {_trend_fa(trends.get(tf, '-'))}" for tf in ("4h", "1h", "15m", "5m")))
+        lines.append(f"• مومنتوم کوتاه‌مدت: {curr.get('momentum', 'نامشخص')} | ناحیه قیمت: {html.escape(str(curr.get('pd_zone') or 'نامشخص'))}")
+        lines += _diagnostic_lines("LONG", curr.get("long_diag") or {})
+        lines += _diagnostic_lines("SHORT", curr.get("short_diag") or {})
         if curr.get("has_setup"):
             side = "🟢 LONG" if curr["side"] == "LONG" else "🔴 SHORT"
-            lines.append(
-                f"• <b>{side}</b> {html.escape(str(curr.get('lit_tag') or ''))} | "
-                f"ورود <code>{fmt_price(float(curr['entry']))}</code> | "
-                f"SL <code>{fmt_price(float(curr['sl']))}</code> | "
-                f"TP1 <code>{fmt_price(float(curr['tp1']))}</code>"
-            )
+            lines.append(f"• <b>وضعیت نهایی: {side}</b>")
+            lines.append(f"• ورود: <code>{fmt_price(float(curr['entry']))}</code> | SL: <code>{fmt_price(float(curr['sl']))}</code> | TP1: <code>{fmt_price(float(curr['tp1']))}</code>")
             lines.append("• " + html.escape(str(curr.get("status", ""))))
-            lines.append("• " + html.escape(str(curr.get("analysis_fa", ""))))
+            lines.append("• تحلیل: " + html.escape(str(curr.get("analysis_fa", ""))))
         else:
-            lines.append("• بدون ستاپ معتبر؛ تا تایید ساختار و نقدینگی معامله نکنید.")
+            lines.append("• <b>وضعیت نهایی: انتظار؛ ستاپ معاملاتی تأیید نشده است.</b>")
+            lines.append("• علت: شروط کامل ورود، هندسه حدضرر/فاصله ورود و نسبت سود به ریسک هنوز هم‌زمان تأیید نشده‌اند؛ جزئیات مراحل بالا مشخص می‌کند کدام بخش ناقص است.")
     return "\n".join(lines)
 
 
