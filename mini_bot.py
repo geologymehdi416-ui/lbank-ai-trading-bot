@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 
 BASE = os.getenv("LBANK_BASE_URL", "https://api.lbkex.com").rstrip("/")
+BINANCE_BASE = os.getenv("BINANCE_BASE_URL", "https://api.binance.com").rstrip("/")
 SYMBOLS = [
     s.strip().upper()
     for s in os.getenv("SYMBOLS", "BTC_USDT,ETH_USDT,SOL_USDT").split(",")
@@ -26,22 +27,13 @@ STATE_PATH = os.getenv("STATE_PATH", ".mini_bot_state_v2.json")
 def _http_get_json(url: str, timeout: int = 12):
     req = urllib.request.Request(
         url,
-        headers={"User-Agent": "mini-bot/1.5", "Accept": "application/json"},
+        headers={"User-Agent": "mini-bot/1.6", "Accept": "application/json"},
     )
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read().decode("utf-8", "replace"))
 
 
-def fetch_klines(sym: str, tf: str = "minute15", size: int = 120):
-    params = {"symbol": sym.lower(), "size": size, "type": tf}
-    url = f"{BASE}/v2/kline.do?" + urllib.parse.urlencode(params)
-    try:
-        data = _http_get_json(url, timeout=12)
-    except Exception as e:
-        print(f"[KLINE ERR {sym}] {e}")
-        return []
-
-    rows = data.get("data") if isinstance(data, dict) else []
+def _normalize_rows(rows):
     dedup = {}
     for x in rows or []:
         if not isinstance(x, (list, tuple)) or len(x) < 6:
@@ -57,6 +49,74 @@ def fetch_klines(sym: str, tf: str = "minute15", size: int = 120):
         except Exception:
             continue
     return [dedup[k] for k in sorted(dedup)]
+
+
+def fetch_lbank_klines(sym: str, tf: str = "minute15", size: int = 120):
+    params = {"symbol": sym.lower(), "size": size, "type": tf}
+    url = f"{BASE}/v2/kline.do?" + urllib.parse.urlencode(params)
+    try:
+        data = _http_get_json(url, timeout=12)
+    except Exception as e:
+        print(f"[LBANK KLINE ERR {sym}] {e}")
+        return []
+    rows = data.get("data") if isinstance(data, dict) else []
+    norm = _normalize_rows(rows)
+    if not norm:
+        print(f"[LBANK KLINE EMPTY {sym}] keys={list(data.keys()) if isinstance(data, dict) else type(data)}")
+    return norm
+
+
+def fetch_binance_klines(sym: str, interval: str = "15m", limit: int = 120):
+    pair = sym.replace("_", "").upper()
+    url = f"{BINANCE_BASE}/api/v3/klines?" + urllib.parse.urlencode(
+        {"symbol": pair, "interval": interval, "limit": limit}
+    )
+    try:
+        data = _http_get_json(url, timeout=12)
+    except Exception as e:
+        print(f"[BINANCE KLINE ERR {sym}] {e}")
+        return []
+    if not isinstance(data, list):
+        return []
+    dedup = {}
+    for x in data:
+        if not isinstance(x, list) or len(x) < 6:
+            continue
+        try:
+            ts = int(float(x[0]))
+            if ts > 10**11:
+                ts //= 1000
+            h, l, c, v = float(x[2]), float(x[3]), float(x[4]), float(x[5])
+            if min(h, l, c) <= 0 or h < l or v < 0:
+                continue
+            dedup[ts] = (ts, h, l, c, v)
+        except Exception:
+            continue
+    return [dedup[k] for k in sorted(dedup)]
+
+
+def fetch_klines(sym: str):
+    rows = fetch_lbank_klines(sym)
+    if len(rows) >= 30:
+        return rows, "LBank"
+    fb = fetch_binance_klines(sym)
+    if len(fb) >= 30:
+        return fb, "Binance"
+    return (rows if len(rows) >= len(fb) else fb), "Fallback"
+
+
+def fetch_ticker(sym: str):
+    url = f"{BASE}/v2/ticker/24hr.do?" + urllib.parse.urlencode({"symbol": sym.lower()})
+    try:
+        data = _http_get_json(url, timeout=12)
+        rows = data.get("data") if isinstance(data, dict) else None
+        if isinstance(rows, list) and rows:
+            t = rows[0].get("ticker") if isinstance(rows[0], dict) else rows[0]
+            if isinstance(t, dict) and t.get("latest"):
+                return float(t["latest"])
+    except Exception as e:
+        print(f"[TICKER ERR {sym}] {e}")
+    return None
 
 
 def vwap(rows, n: int = 64):
@@ -151,15 +211,23 @@ def main():
 
     state = {"open": [], "closed": []} if args.reset_state else load_state(STATE_PATH)
     now_ts = int(time.time())
-    lines = ["<b>Mini VWAP Report (v1.5)</b>"]
+    lines = ["<b>Mini VWAP Report (v1.6)</b>"]
     stale_ages = []
+    sources_used = set()
 
     for sym in dict.fromkeys(SYMBOLS):
-        rows = fetch_klines(sym)
+        rows, src = fetch_klines(sym)
         if len(rows) < 30:
-            lines.append(f"• {html.escape(sym)}: داده ناقص")
+            px = fetch_ticker(sym)
+            if px:
+                lines.append(
+                    f"• <b>{html.escape(sym)}</b>: {fmt_px(px)} | کندل ناقص (n={len(rows)})"
+                )
+            else:
+                lines.append(f"• {html.escape(sym)}: داده ناقص (n={len(rows)})")
             continue
 
+        sources_used.add(src)
         last_ts, _, _, price, _ = rows[-1]
         age_hours = (now_ts - last_ts) / 3600.0
         if age_hours > 6:
@@ -183,6 +251,7 @@ def main():
                 "candle_ts": last_ts,
                 "last_eval_ts": last_ts,
                 "ts": now_ts,
+                "src": src,
             }
             state["open"].append(pos)
 
@@ -231,7 +300,7 @@ def main():
             lvl = "Entry - | SL - | TP -"
 
         lines.append(
-            f"• <b>{html.escape(sym)}</b>: {fmt_px(price)} | VWAP {fmt_px(vw)} | "
+            f"• <b>{html.escape(sym)}</b> [{src}]: {fmt_px(price)} | VWAP {fmt_px(vw)} | "
             f"<b>{side}</b> <i>({fmt_ts(last_ts)})</i>\n"
             f"  └ {lvl}"
         )
@@ -240,7 +309,7 @@ def main():
 
     if stale_ages:
         lines.append(
-            f"⚠️ کندل‌ها ~{max(stale_ages):.0f}h قدیمی‌اند (منبع LBank kline)."
+            f"⚠️ کندل‌ها ~{max(stale_ages):.0f}h قدیمی‌اند (منبع: {', '.join(sorted(sources_used)) or 'LBank'})."
         )
 
     total_r = sum(float(x.get("r", 0.0)) for x in state["closed"])
