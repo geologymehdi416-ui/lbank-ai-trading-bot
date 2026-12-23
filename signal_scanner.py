@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-signal_scanner.py (v11 - LIT + MSS + Fib OTE disciplined trader)
-----------------------------------------------------------------
+signal_scanner.py (v11.1 - LIT + MSS + Fib OTE disciplined trader)
+------------------------------------------------------------------
 Analysis-only crypto futures signal scanner (NO order execution).
 Combines multi-timeframe structure (5m/15m/1H/4H), LIT (Inducement + Sweep),
 MSS displacement, S/R levels, Market Phase, and Fibonacci OTE (0.618-0.705).
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import inspect
 import json
 import logging
 import math
@@ -22,7 +23,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from pro_trader_engine import (
     compute_fib_levels,
@@ -137,7 +138,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-lit-ote/11.0", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-lit-ote/11.1", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -157,10 +158,10 @@ def http_json(
             raise ScanError(last_err)
         except (urllib.error.URLError, TimeoutError, ConnectionError, OSError) as e:
             last_err = "network: %s" % (getattr(e, "reason", None) or e)
-            time.sleep(min(1.5 * attempt, 5.0))
+            time.sleep(min(float(1.5 * attempt), 5.0))
         except (json.JSONDecodeError, ValueError):
             last_err = "invalid JSON"
-            time.sleep(min(1.5 * attempt, 5.0))
+            time.sleep(min(float(1.5 * attempt), 5.0))
     raise ScanError("request failed (%s)" % last_err)
 
 
@@ -828,35 +829,114 @@ def _is_opposed(trend: str, side: str) -> bool:
     return (side == "LONG" and trend == "DOWN") or (side == "SHORT" and trend == "UP")
 
 
+def _call_engine(func: Callable[..., Any], variants: List[Tuple[Any, ...]], default: Any) -> Any:
+    """Call pro_trader_engine functions safely across varying positional arities."""
+    try:
+        sig = inspect.signature(func)
+        params = list(sig.parameters.values())
+        has_var_pos = any(p.kind == inspect.Parameter.VAR_POSITIONAL for p in params)
+        max_pos = sum(
+            1
+            for p in params
+            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+        )
+    except (ValueError, TypeError):
+        has_var_pos = False
+        max_pos = 4
+
+    for args in variants:
+        if not has_var_pos and len(args) > max_pos:
+            continue
+        try:
+            return func(*args)
+        except TypeError:
+            continue
+        except Exception as e:
+            log.debug("engine %s failed: %s", getattr(func, "__name__", "?"), e)
+            return default
+    return default
+
+
 def _build_chart_intel(D: Dict[str, Dict[str, Any]], price: float) -> Dict[str, Any]:
     d15 = D["15m"]
     d1 = D["1h"]
-    sr15 = detect_key_sr_levels(d15["highs"], d15["lows"], d15["cs"].c, d15["atr"], price)
-    sr1h = detect_key_sr_levels(d1["highs"], d1["lows"], d1["cs"].c, d1["atr"], price)
-    phase15 = detect_market_phase(d15["cs"], d15["atr"], d15["highs"], d15["lows"])
-    phase1h = detect_market_phase(d1["cs"], d1["atr"], d1["highs"], d1["lows"])
+    sr15 = _call_engine(
+        detect_key_sr_levels,
+        [
+            (d15["highs"], d15["lows"], d15["cs"].c, d15["atr"]),
+            (d15["highs"], d15["lows"], d15["cs"].c),
+            (d15,),
+        ],
+        {"supports": [], "resistances": []},
+    ) or {"supports": [], "resistances": []}
+    sr1h = _call_engine(
+        detect_key_sr_levels,
+        [
+            (d1["highs"], d1["lows"], d1["cs"].c, d1["atr"]),
+            (d1["highs"], d1["lows"], d1["cs"].c),
+            (d1,),
+        ],
+        {"supports": [], "resistances": []},
+    ) or {"supports": [], "resistances": []}
+
+    phase15 = _call_engine(
+        detect_market_phase,
+        [
+            (d15["cs"], d15["atr"], d15["highs"], d15["lows"]),
+            (d15["cs"], d15["atr"]),
+            (d15,),
+        ],
+        {},
+    ) or {}
+    phase1h = _call_engine(
+        detect_market_phase,
+        [
+            (d1["cs"], d1["atr"], d1["highs"], d1["lows"]),
+            (d1["cs"], d1["atr"]),
+            (d1,),
+        ],
+        {},
+    ) or {}
+
     lit_long = (
-        detect_lit_setup(d15["cs"], d15["atr"], "LONG")
-        or detect_lit_setup(D["5m"]["cs"], D["5m"]["atr"], "LONG")
+        _call_engine(detect_lit_setup, [(d15["cs"], d15["atr"], "LONG"), (d15, "LONG")], None)
+        or _call_engine(detect_lit_setup, [(D["5m"]["cs"], D["5m"]["atr"], "LONG"), (D["5m"], "LONG")], None)
     )
     lit_short = (
-        detect_lit_setup(d15["cs"], d15["atr"], "SHORT")
-        or detect_lit_setup(D["5m"]["cs"], D["5m"]["atr"], "SHORT")
+        _call_engine(detect_lit_setup, [(d15["cs"], d15["atr"], "SHORT"), (d15, "SHORT")], None)
+        or _call_engine(detect_lit_setup, [(D["5m"]["cs"], D["5m"]["atr"], "SHORT"), (D["5m"], "SHORT")], None)
     )
-    fib1h = compute_fib_levels(d1["highs"], d1["lows"], d1["cs"], d1["atr"], price)
-    fib15 = compute_fib_levels(d15["highs"], d15["lows"], d15["cs"], d15["atr"], price)
 
-    supports = sr15["supports"] or sr1h["supports"]
-    resistances = sr15["resistances"] or sr1h["resistances"]
+    fib1h = _call_engine(
+        compute_fib_levels,
+        [
+            (d1["highs"], d1["lows"], d1["cs"], d1["atr"]),
+            (d1["highs"], d1["lows"], d1["cs"].c),
+            (d1,),
+        ],
+        None,
+    )
+    fib15 = _call_engine(
+        compute_fib_levels,
+        [
+            (d15["highs"], d15["lows"], d15["cs"], d15["atr"]),
+            (d15["highs"], d15["lows"], d15["cs"].c),
+            (d15,),
+        ],
+        None,
+    )
+
+    supports = sr15.get("supports") or sr1h.get("supports") or []
+    resistances = sr15.get("resistances") or sr1h.get("resistances") or []
     return {
         "supports": supports,
         "resistances": resistances,
-        "phase15": phase15,
-        "phase1h": phase1h,
-        "lit_long": lit_long,
-        "lit_short": lit_short,
-        "fib1h": fib1h,
-        "fib15": fib15,
+        "phase15": phase15 if isinstance(phase15, dict) else {},
+        "phase1h": phase1h if isinstance(phase1h, dict) else {},
+        "lit_long": lit_long if isinstance(lit_long, dict) else None,
+        "lit_short": lit_short if isinstance(lit_short, dict) else None,
+        "fib1h": fib1h if isinstance(fib1h, dict) else None,
+        "fib15": fib15 if isinstance(fib15, dict) else None,
     }
 
 
@@ -1058,10 +1138,6 @@ def _build_targets(
 
 
 def _overview_bias(D: Dict[str, Dict[str, Any]], price: float) -> Tuple[str, str, int]:
-    """
-    Combine HTF trend with live 15m/5m impulse so a sharp green/red surge off a swing
-    extreme is not falsely labeled as an opposing 'strong' bias.
-    """
     score = 0
     for tf, w in (("4h", 2), ("1h", 2), ("15m", 1)):
         t = D[tf]["trend"]
