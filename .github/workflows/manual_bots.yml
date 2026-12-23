@@ -1,0 +1,73 @@
+name: Manual Bots Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      bot:
+        description: "کدام فایل اجرا شود؟"
+        required: true
+        default: "mini_bot"
+        type: choice
+        options:
+          - mini_bot
+          - vwap_momentum_bot
+          - bot_runner
+      symbols:
+        description: "لیست ارزها (اختیاری، با کاما جدا شود)"
+        required: false
+        default: "BTC_USDT,ETH_USDT,SOL_USDT"
+        type: string
+      dry_run:
+        description: "تست خشک (بدون ارسال تلگرام)"
+        required: true
+        default: true
+        type: boolean
+
+jobs:
+  run-manual:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Restore state cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            .mini_bot_state.json
+            .vwap_bot_state.json
+            .runner_state.json
+            health.json
+          key: manual-bots-state-${{ github.run_id }}
+          restore-keys: |
+            manual-bots-state-
+
+      - name: Run selected bot
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SYMBOLS: ${{ inputs.symbols }}
+          VWAP_SYMBOLS: ${{ inputs.symbols }}
+        run: |
+          set -e
+          DRY_FLAG=""
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            DRY_FLAG="--dry-run"
+          fi
+
+          case "${{ inputs.bot }}" in
+            mini_bot)
+              python -u mini_bot.py $DRY_FLAG
+              ;;
+            vwap_momentum_bot)
+              python -u vwap_momentum_bot.py --symbols "${{ inputs.symbols }}" $DRY_FLAG --force-send
+              ;;
+            bot_runner)
+              python -u bot_runner.py --every-hours 2 $DRY_FLAG
+              ;;
+          esac
