@@ -27,9 +27,7 @@ SYMBOLS = [
 ]
 STATE_PATH = os.getenv("STATE_PATH", ".mini_bot_state_v2.json")
 
-# کول‌داون بعد از SL/TP (بر حسب ثانیه؛ پیش‌فرض 30 دقیقه = 2 کندل 15m)
 COOLDOWN_SEC = int(os.getenv("COOLDOWN_SEC", "1800"))
-# آستانه هشدار قدمت کندل (ساعت)
 STALE_WARN_HOURS = float(os.getenv("STALE_WARN_HOURS", "2.0"))
 
 CG_IDS = {
@@ -58,7 +56,7 @@ def _http_get_json(url: str, timeout: int = 12):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/1.8)",
+            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/1.9)",
             "Accept": "application/json",
         },
     )
@@ -97,16 +95,14 @@ def fetch_lbank_klines(sym: str, tf: str = "minute15", size: int = 120):
     return _finalize_rows(dedup)
 
 
-def fetch_okx_klines(sym: str, bar: str = "15m", limit: int = 120):
-    base = sym.split("_")[0].upper()
-    inst = f"{base}-USDT"
+def fetch_okx_candles(inst_id: str, bar: str = "15m", limit: int = 120):
     url = f"{OKX_BASE}/api/v5/market/candles?" + urllib.parse.urlencode(
-        {"instId": inst, "bar": bar, "limit": limit}
+        {"instId": inst_id, "bar": bar, "limit": limit}
     )
     try:
         data = _http_get_json(url)
     except Exception as e:
-        print(f"[OKX KLINE ERR {sym}] {e}")
+        print(f"[OKX KLINE ERR {inst_id}] {e}")
         return []
     rows = data.get("data") if isinstance(data, dict) else []
     dedup = {}
@@ -124,6 +120,16 @@ def fetch_okx_klines(sym: str, bar: str = "15m", limit: int = 120):
         except Exception:
             continue
     return _finalize_rows(dedup)
+
+
+def fetch_okx_swap_klines(sym: str, bar: str = "15m", limit: int = 120):
+    base = sym.split("_")[0].upper()
+    return fetch_okx_candles(f"{base}-USDT-SWAP", bar=bar, limit=limit)
+
+
+def fetch_okx_spot_klines(sym: str, bar: str = "15m", limit: int = 120):
+    base = sym.split("_")[0].upper()
+    return fetch_okx_candles(f"{base}-USDT", bar=bar, limit=limit)
 
 
 def fetch_kraken_klines(sym: str, interval: int = 15):
@@ -232,8 +238,9 @@ def fetch_ticker(sym: str):
 
 def fetch_klines(sym: str):
     providers = [
+        ("OKX-SWAP", lambda: fetch_okx_swap_klines(sym)),
+        ("OKX-SPOT", lambda: fetch_okx_spot_klines(sym)),
         ("LBank", lambda: fetch_lbank_klines(sym)),
-        ("OKX", lambda: fetch_okx_klines(sym)),
         ("Kraken", lambda: fetch_kraken_klines(sym)),
         ("Binance", lambda: fetch_binance_klines(sym)),
         ("CoinGecko", lambda: fetch_coingecko_klines(sym)),
@@ -352,7 +359,7 @@ def main():
     )
     cooldowns = state.setdefault("cooldowns", {})
     now_ts = int(time.time())
-    lines = ["<b>Mini VWAP Report (v1.8)</b>"]
+    lines = ["<b>Mini VWAP Report (v1.9 - SWAP)</b>"]
     stale_items = []
 
     for sym in dict.fromkeys(SYMBOLS):
@@ -373,7 +380,6 @@ def main():
             else ("SHORT" if price > vw * 1.004 else "WAIT")
         )
 
-        # اول پوزیشن‌های باز قبلی را با کندل‌های جدید ارزیابی و در صورت نیاز ببند
         still = []
         closed_now_msg = None
         for p in state["open"]:
@@ -412,7 +418,6 @@ def main():
                 still.append(p)
         state["open"] = still
 
-        # بررسی کول‌داون بعد از بسته شدن
         cd = cooldowns.get(sym)
         in_cooldown = bool(cd and int(cd.get("until_ts", 0)) > max(now_ts, last_ts))
 
