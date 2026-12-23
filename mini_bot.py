@@ -15,9 +15,9 @@ import urllib.parse
 import urllib.request
 
 BASE = os.getenv("LBANK_BASE_URL", "https://api.lbkex.com").rstrip("/")
-BINANCE_BASE = os.getenv("BINANCE_BASE_URL", "https://api.binance.com").rstrip("/")
 OKX_BASE = os.getenv("OKX_BASE_URL", "https://www.okx.com").rstrip("/")
 KRAKEN_BASE = os.getenv("KRAKEN_BASE_URL", "https://api.kraken.com").rstrip("/")
+BINANCE_BASE = os.getenv("BINANCE_BASE_URL", "https://api.binance.com").rstrip("/")
 COINGECKO_BASE = os.getenv("COINGECKO_BASE_URL", "https://api.coingecko.com").rstrip("/")
 
 SYMBOLS = [
@@ -26,6 +26,11 @@ SYMBOLS = [
     if s.strip()
 ]
 STATE_PATH = os.getenv("STATE_PATH", ".mini_bot_state_v2.json")
+
+# کول‌داون بعد از SL/TP (بر حسب ثانیه؛ پیش‌فرض 30 دقیقه = 2 کندل 15m)
+COOLDOWN_SEC = int(os.getenv("COOLDOWN_SEC", "1800"))
+# آستانه هشدار قدمت کندل (ساعت)
+STALE_WARN_HOURS = float(os.getenv("STALE_WARN_HOURS", "2.0"))
 
 CG_IDS = {
     "BTC": "bitcoin",
@@ -53,7 +58,7 @@ def _http_get_json(url: str, timeout: int = 12):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/1.7)",
+            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/1.8)",
             "Accept": "application/json",
         },
     )
@@ -278,10 +283,11 @@ def load_state(path: str):
             if isinstance(d, dict):
                 d.setdefault("open", [])
                 d.setdefault("closed", [])
+                d.setdefault("cooldowns", {})
                 return d
         except Exception as e:
             print(f"[STATE WARN] {e}")
-    return {"open": [], "closed": []}
+    return {"open": [], "closed": [], "cooldowns": {}}
 
 
 def save_state(path: str, d):
@@ -339,11 +345,15 @@ def main():
     ap.add_argument("--reset-state", action="store_true")
     args = ap.parse_args()
 
-    state = {"open": [], "closed": []} if args.reset_state else load_state(STATE_PATH)
+    state = (
+        {"open": [], "closed": [], "cooldowns": {}}
+        if args.reset_state
+        else load_state(STATE_PATH)
+    )
+    cooldowns = state.setdefault("cooldowns", {})
     now_ts = int(time.time())
-    lines = ["<b>Mini VWAP Report (v1.7)</b>"]
-    stale_ages = []
-    sources_used = set()
+    lines = ["<b>Mini VWAP Report (v1.8)</b>"]
+    stale_items = []
 
     for sym in dict.fromkeys(SYMBOLS):
         rows, src = fetch_klines(sym)
@@ -351,11 +361,10 @@ def main():
             lines.append(f"• {html.escape(sym)}: داده ناقص (n={len(rows)})")
             continue
 
-        sources_used.add(src)
         last_ts, _, _, price, _ = rows[-1]
         age_hours = (now_ts - last_ts) / 3600.0
-        if age_hours > 6:
-            stale_ages.append(age_hours)
+        if age_hours > STALE_WARN_HOURS:
+            stale_items.append(f"{sym}={age_hours:.1f}h({src})")
 
         vw = vwap(rows)
         side = (
@@ -364,21 +373,7 @@ def main():
             else ("SHORT" if price > vw * 1.004 else "WAIT")
         )
 
-        pos = next((x for x in state["open"] if x["symbol"] == sym), None)
-        if side in ("LONG", "SHORT") and pos is None:
-            pos = {
-                "symbol": sym,
-                "side": side,
-                "entry": price,
-                "sl": price * (0.99 if side == "LONG" else 1.01),
-                "tp": vw,
-                "candle_ts": last_ts,
-                "last_eval_ts": last_ts,
-                "ts": now_ts,
-                "src": src,
-            }
-            state["open"].append(pos)
-
+        # اول پوزیشن‌های باز قبلی را با کندل‌های جدید ارزیابی و در صورت نیاز ببند
         still = []
         closed_now_msg = None
         for p in state["open"]:
@@ -406,14 +401,37 @@ def main():
                 state["closed"].append(
                     {**p, "outcome": closed[0], "r": closed[1], "closed_ts": now_ts}
                 )
+                cooldowns[sym] = {
+                    "until_ts": max(now_ts, last_ts) + COOLDOWN_SEC,
+                    "side": p["side"],
+                    "outcome": closed[0],
+                }
                 closed_now_msg = f"بسته شد: <b>{closed[0]}</b> ({closed[1]:+.1f}R)"
             else:
                 p["last_eval_ts"] = last_ts
                 still.append(p)
         state["open"] = still
 
-        active_for_sym = next((x for x in state["open"] if x["symbol"] == sym), None)
-        view_pos = active_for_sym or (pos if side in ("LONG", "SHORT") else None)
+        # بررسی کول‌داون بعد از بسته شدن
+        cd = cooldowns.get(sym)
+        in_cooldown = bool(cd and int(cd.get("until_ts", 0)) > max(now_ts, last_ts))
+
+        pos = next((x for x in state["open"] if x["symbol"] == sym), None)
+        if side in ("LONG", "SHORT") and pos is None and not in_cooldown:
+            pos = {
+                "symbol": sym,
+                "side": side,
+                "entry": price,
+                "sl": price * (0.99 if side == "LONG" else 1.01),
+                "tp": vw,
+                "candle_ts": last_ts,
+                "last_eval_ts": last_ts,
+                "ts": now_ts,
+                "src": src,
+            }
+            state["open"].append(pos)
+
+        view_pos = pos or next((x for x in state["open"] if x["symbol"] == sym), None)
         if view_pos:
             lvl = (
                 f"Entry {fmt_px(view_pos['entry'])} | "
@@ -423,18 +441,21 @@ def main():
         else:
             lvl = "Entry - | SL - | TP -"
 
+        cd_tag = ""
+        if in_cooldown and pos is None:
+            rem_min = max(1, int((int(cd["until_ts"]) - max(now_ts, last_ts)) / 60))
+            cd_tag = f" | ⏸ کول‌داون {rem_min}m"
+
         lines.append(
             f"• <b>{html.escape(sym)}</b> [{src}]: {fmt_px(price)} | VWAP {fmt_px(vw)} | "
-            f"<b>{side}</b> <i>({fmt_ts(last_ts)})</i>\n"
+            f"<b>{side}</b> <i>({fmt_ts(last_ts)})</i>{cd_tag}\n"
             f"  └ {lvl}"
         )
         if closed_now_msg:
             lines.append(f"  └ {closed_now_msg}")
 
-    if stale_ages:
-        lines.append(
-            f"⚠️ کندل‌ها ~{max(stale_ages):.0f}h قدیمی‌اند (منبع: {', '.join(sorted(sources_used)) or 'LBank'})."
-        )
+    if stale_items:
+        lines.append("⚠️ تاخیر کندل: " + ", ".join(stale_items))
 
     total_r = sum(float(x.get("r", 0.0)) for x in state["closed"])
     lines.append(
