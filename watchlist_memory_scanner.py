@@ -120,28 +120,77 @@ def fetch_futures_klines(symbol: str, tf: str, size: int = 200) -> Optional[Cand
             if len(rows) >= 80:
                 return Candles(rows)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError, TypeError, KeyError):
+            log.exception("Could not fetch futures candles: %s %s", symbol, tf)
             continue
     return None
 
 
 def analyze_with_futures(symbol: str) -> Dict[str, Any]:
-    candles = {tf: fetch_futures_klines(symbol, tf) for tf in ("4h", "1h", "15m", "5m")}
-    if not all(candles.values()):
+    """
+    Analyze using futures candles, with a guarded fallback to the base scanner.
+    Never mutate a None or invalid result from analyze_symbol().
+    """
+    def fallback_analysis() -> Dict[str, Any]:
         result = analyze_symbol(symbol)
+        if not isinstance(result, dict):
+            raise RuntimeError(
+                f"تحلیل پایه برای {symbol} خروجی معتبر تولید نکرد؛ "
+                "analyze_symbol مقدار None یا خروجی غیرمعتبر برگرداند."
+            )
+        result = dict(result)
         result["source"] = "اسکنر پایه LBank (fallback)"
         return result
-    data = {tf: build_tf(candles[tf], tf) for tf in ("4h", "1h", "15m", "5m")}
-    price = float(data["5m"]["close"])
-    close15 = float(data["15m"]["close"])
-    if not finite(price) or price <= 0 or abs(price - close15) / max(close15, 1e-12) > 0.03:
-        result = analyze_symbol(symbol)
-        result["source"] = "اسکنر پایه LBank (fallback)"
-        return result
-    return {
-        "symbol": symbol, "price": price, "D": data, "plan": None,
-        "liq": ict_liquidity_pools(data["15m"], price),
-        "prof": coin_volatility_profile(data, price), "source": "فیوچرز LBank",
-    }
+
+    try:
+        candles = {
+            tf: fetch_futures_klines(symbol, tf)
+            for tf in ("4h", "1h", "15m", "5m")
+        }
+
+        if not all(candles.values()):
+            log.warning(
+                "Futures candles unavailable for %s; using base scanner",
+                symbol,
+            )
+            return fallback_analysis()
+
+        data = {
+            tf: build_tf(candles[tf], tf)
+            for tf in ("4h", "1h", "15m", "5m")
+        }
+
+        price = float(data["5m"]["close"])
+        close15 = float(data["15m"]["close"])
+
+        if (
+            not finite(price)
+            or not finite(close15)
+            or price <= 0
+            or close15 <= 0
+            or abs(price - close15) / max(close15, 1e-12) > 0.03
+        ):
+            log.warning(
+                "Invalid or inconsistent futures price for %s; using base scanner",
+                symbol,
+            )
+            return fallback_analysis()
+
+        return {
+            "symbol": symbol,
+            "price": price,
+            "D": data,
+            "plan": None,
+            "liq": ict_liquidity_pools(data["15m"], price),
+            "prof": coin_volatility_profile(data, price),
+            "source": "فیوچرز LBank",
+        }
+
+    except Exception:
+        log.exception(
+            "Futures analysis failed for %s; trying base scanner fallback",
+            symbol,
+        )
+        return fallback_analysis()
 
 
 def ema_bias(closes: List[float], fast: int = 12, slow: int = 34) -> float:
@@ -216,8 +265,6 @@ def detect_lit_inducement(
         if not (swept and reclaimed):
             continue
 
-        # A confirmed displacement/MSS must occur after the sweep, not on an
-        # unfinished candle. Require a real body and close beyond micro structure.
         confirm_i = None
         for j in range(sweep_i + 1, min(n, sweep_i + 5)):
             body = abs(cs.c[j] - cs.o[j])
@@ -229,7 +276,6 @@ def detect_lit_inducement(
         if confirm_i is None:
             continue
 
-        # Reject setups invalidated between sweep and the current candle.
         if side == "LONG" and min(cs.l[sweep_i + 1:]) < cs.l[sweep_i] - 0.10 * atr:
             continue
         if side == "SHORT" and max(cs.h[sweep_i + 1:]) > cs.h[sweep_i] + 0.10 * atr:
@@ -264,18 +310,13 @@ def detect_lit_inducement(
 def describe_status(side: str, price: float, entry: float, lit: Optional[Dict[str, Any]]) -> str:
     prefix = f"[{lit['tag']}] " if lit else ""
     if abs(entry - price) / price * 100 <= 0.15:
-        return prefix + ("قیمت در محدوده ورود است؛ منتظر تایید کندلی بمانید" )
+        return prefix + "قیمت در محدوده ورود است؛ منتظر تایید کندلی بمانید"
     if side == "LONG":
-        return prefix + (f"منتظر پول‌بک به {fmt_price(entry)} و تایید حمایت بمانید؛ ورود تعقیبی نزنید")
-    return prefix + (f"منتظر پول‌بک به {fmt_price(entry)} و تایید رد قیمت بمانید؛ ورود تعقیبی نزنید")
+        return prefix + f"منتظر پول‌بک به {fmt_price(entry)} و تایید حمایت بمانید؛ ورود تعقیبی نزنید"
+    return prefix + f"منتظر پول‌بک به {fmt_price(entry)} و تایید رد قیمت بمانید؛ ورود تعقیبی نزنید"
 
 
 def structural_stop(side: str, entry: float, raw_sl: float) -> Optional[tuple]:
-    """
-    Keep the stop beyond the structural invalidation point.
-    If structure requires more risk than MAX_STOP_PCT, reject the setup;
-    never pull the stop inward just to satisfy a percentage cap.
-    """
     if side not in ("LONG", "SHORT") or not all(finite(x) and float(x) > 0 for x in (entry, raw_sl)):
         return None
     if side == "LONG" and raw_sl >= entry:
@@ -346,7 +387,6 @@ def evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     lit_long = detect_lit_inducement(data["15m"], "LONG", 24, pen) or detect_lit_inducement(data["5m"], "LONG", 24, pen)
     lit_short = detect_lit_inducement(data["15m"], "SHORT", 24, pen) or detect_lit_inducement(data["5m"], "SHORT", 24, pen)
 
-    # Bias follows higher timeframe; countertrend trades require a confirmed LIT.
     score = (1.5 if t4 == "UP" else -1.5 if t4 == "DOWN" else 0)
     score += (1.5 if t1 == "UP" else -1.5 if t1 == "DOWN" else 0)
     score += (1.0 if t15 == "UP" else -1.0 if t15 == "DOWN" else 0)
@@ -357,7 +397,6 @@ def evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if not side:
         return None
     lit = lit_long if side == "LONG" else lit_short
-    # In a countertrend direction, do not accept a signal without the matching LIT.
     aligned = (side == "LONG" and t4 == t1 == "UP") or (side == "SHORT" and t4 == t1 == "DOWN")
     if not aligned and not lit:
         return None
@@ -412,7 +451,6 @@ def evaluate_setup(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
 def _direction_diagnostics(data: Dict[str, Any], side: str, price: float, pen: float,
                           pd: Any) -> Dict[str, Any]:
-    """Explain each ICT/LIT confirmation stage without weakening entry filters."""
     sweep = None
     sweep_tf = None
     for tf in ("15m", "5m"):
