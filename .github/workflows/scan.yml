@@ -1,3 +1,4 @@
+
 name: Hourly Signal Scanner
 
 on:
@@ -21,7 +22,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -30,8 +31,11 @@ jobs:
 
       - name: Install dependencies
         run: |
+          set -e
           python -m pip install --upgrade pip
-          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
 
       - name: Run signal scanner
         env:
@@ -42,14 +46,16 @@ jobs:
           TZ_OFFSET_HOURS: "3.5"
           SEND_STATE_FILE: .last_send_state.json
           REPORT_FILE: report.txt
+          PYTHONUNBUFFERED: "1"
         run: |
           set -e
-          python -u signal_scanner.py -v
+          python -u signal_scanner.py --verbose
 
       - name: Save send state safely
         if: always()
         run: |
           set -e
+
           if [ ! -f ".last_send_state.json" ]; then
             echo "No send state file to save."
             exit 0
@@ -57,6 +63,7 @@ jobs:
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
           git add .last_send_state.json
 
           if git diff --cached --quiet; then
@@ -65,5 +72,6 @@ jobs:
           fi
 
           git commit -m "chore: update last send state"
-          git pull --rebase --autostash origin "${GITHUB_REF_NAME}" || true
-          git push origin "HEAD:${GITHUB_REF_NAME}" || true
+
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
