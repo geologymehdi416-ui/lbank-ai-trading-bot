@@ -1,14 +1,66 @@
 {
-  "updated_at": 1798018881,
+  "updated_at": 1798019758,
   "symbols": {
     "BTC_USDT": {
       "symbol": "BTC_USDT",
-      "price": 47201.78,
+      "price": 47174.55,
       "source": "اسکنر پایه LBank (fallback)",
       "trends": {
         "4h": "UP",
         "1h": "UP",
         "15m": "DOWN"
+      },
+      "trends_all": {
+        "4h": "UP",
+        "1h": "UP",
+        "15m": "DOWN",
+        "5m": "RANGE"
+      },
+      "momentum": -2.53,
+      "pd_zone": "پریمیوم (بالا)",
+      "long_diag": {
+        "side": "LONG",
+        "sweep": {
+          "idx": 156,
+          "level": 47239.54,
+          "extreme": 47147.22,
+          "age": 3,
+          "tf": "15m",
+          "pool_type": "SSL+EQ"
+        },
+        "sweep_tf": "15m",
+        "mss": null,
+        "lit": null,
+        "zone": {
+          "bottom": 46735.67,
+          "top": 47234.67,
+          "kind": "OB",
+          "tf": "15m"
+        },
+        "pd_zone": "پریمیوم (بالا)",
+        "fvg": null
+      },
+      "short_diag": {
+        "side": "SHORT",
+        "sweep": {
+          "idx": 137,
+          "level": 47450.35,
+          "extreme": 47473.9,
+          "age": 22,
+          "tf": "5m",
+          "pool_type": "BSL"
+        },
+        "sweep_tf": "5m",
+        "mss": null,
+        "lit": null,
+        "zone": {
+          "bottom": 47198.37,
+          "top": 47287.74,
+          "kind": "FVG",
+          "tf": "5m"
+        },
+        "pd_zone": "پریمیوم (بالا)",
+        "fvg": null
       },
       "has_setup": false,
       "side": null,
@@ -21,16 +73,68 @@
       "lit_tag": null,
       "lit_quality": null,
       "analysis_fa": null,
-      "last_seen_ts": 1798018844
+      "last_seen_ts": 1798019733
     },
     "ETH_USDT": {
       "symbol": "ETH_USDT",
-      "price": 1519.97,
+      "price": 1520.85,
       "source": "اسکنر پایه LBank (fallback)",
       "trends": {
         "4h": "UP",
         "1h": "UP",
         "15m": "DOWN"
+      },
+      "trends_all": {
+        "4h": "UP",
+        "1h": "UP",
+        "15m": "DOWN",
+        "5m": "RANGE"
+      },
+      "momentum": -0.95,
+      "pd_zone": "پریمیوم (بالا)",
+      "long_diag": {
+        "side": "LONG",
+        "sweep": {
+          "idx": 155,
+          "level": 1518.73,
+          "extreme": 1518.5,
+          "age": 4,
+          "tf": "5m",
+          "pool_type": "SSL+EQ"
+        },
+        "sweep_tf": "5m",
+        "mss": null,
+        "lit": null,
+        "zone": {
+          "bottom": 1518.73,
+          "top": 1526.07,
+          "kind": "OB",
+          "tf": "15m"
+        },
+        "pd_zone": "پریمیوم (بالا)",
+        "fvg": null
+      },
+      "short_diag": {
+        "side": "SHORT",
+        "sweep": {
+          "idx": 150,
+          "level": 1529.33,
+          "extreme": 1530.64,
+          "age": 9,
+          "tf": "15m",
+          "pool_type": "BSL+EQ"
+        },
+        "sweep_tf": "15m",
+        "mss": null,
+        "lit": null,
+        "zone": {
+          "bottom": 1524.54,
+          "top": 1526.4,
+          "kind": "OB+FVG",
+          "tf": "15m"
+        },
+        "pd_zone": "پریمیوم (بالا)",
+        "fvg": null
       },
       "has_setup": false,
       "side": null,
@@ -43,17 +147,90 @@
       "lit_tag": null,
       "lit_quality": null,
       "analysis_fa": null,
-      "last_seen_ts": 1798018849
+      "last_seen_ts": 1798019736
     },
     "SOL_USDT": {
       "symbol": "SOL_USDT",
-      "price": 58.96,
+      "price": 59.04,
       "source": "اسکنر پایه LBank (fallback)",
       "trends": {
         "4h": "UP",
         "1h": "UP",
         "15m": "RANGE"
       },
+      "trends_all": {
+        "4h": "UP",
+        "1h": "UP",
+        "15m": "RANGE",
+        "5m": "DOWN"
+      },
+      "momentum": 0.67,
+      "pd_zone": "دیسکانت (پایین)",
+      "long_diag": {
+        "side": "LONG",
+        "sweep": {
+          "idx": 143,
+          "level": 58.28,
+          "extreme": 58.22,
+          "age": 16,
+          "tf": "15m",
+          "pool_type": "SSL+EQ"
+        },
+        "sweep_tf": "15m",
+        "mss": {
+          "idx": 150,
+          "level": 58.86,
+          "tf": "15m",
+          "disp_atr": 0.9187432478478528
+        },
+        "lit": null,
+        "zone": {
+          "bottom": 58.79,
+          "top": 58.8,
+          "kind": "OB+FVG",
+          "tf": "5m"
+        },
+        "pd_zone": "دیسکانت (پایین)",
+        "fvg": null
+      },
+      "short_diag": {
+        "side": "SHORT",
+        "sweep": {
+          "idx": 149,
+          "level": 58.69,
+          "extreme": 59.38,
+          "age": 10,
+          "tf": "15m",
+          "pool_type": "BSL"
+        },
+        "sweep_tf": "15m",
+        "mss": {
+          "idx": 154,
+          "level": 59.0,
+          "tf": "5m",
+          "disp_atr": 1.2136908479434765
+        },
+        "lit": {
+          "tf": "5m",
+          "idx": 142,
+          "confirm_idx": 144,
+          "inducement_level": 59.29,
+          "extreme": 59.38,
+          "reclaim_level": 59.05,
+          "fvg": null,
+          "quality": "B",
+          "score": 4.36,
+          "tag": "LIT-Short (5m, B)"
+        },
+        "zone": {
+          "bottom": 59.72,
+          "top": 59.87,
+          "kind": "FVG",
+          "tf": "15m"
+        },
+        "pd_zone": "دیسکانت (پایین)",
+        "fvg": null
+      },
       "has_setup": false,
       "side": null,
       "entry": null,
@@ -65,38 +242,73 @@
       "lit_tag": null,
       "lit_quality": null,
       "analysis_fa": null,
-      "last_seen_ts": 1798018854
+      "last_seen_ts": 1798019739
     },
     "LTC_USDT": {
       "symbol": "LTC_USDT",
-      "price": 42.15,
+      "price": 42.14,
       "source": "اسکنر پایه LBank (fallback)",
       "trends": {
         "4h": "DOWN",
         "1h": "UP",
         "15m": "UP"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "lit_tag": null,
-      "lit_quality": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1798018859
-    },
-    "HYPE_USDT": {
-      "symbol": "HYPE_USDT",
-      "price": 66.38,
-      "source": "اسکنر پایه LBank (fallback)",
-      "trends": {
-        "4h": "UP",
+      "trends_all": {
+        "4h": "DOWN",
         "1h": "UP",
-        "15m": "DOWN"
+        "15m": "UP",
+        "5m": "UP"
+      },
+      "momentum": 0.88,
+      "pd_zone": "پریمیوم (بالا)",
+      "long_diag": {
+        "side": "LONG",
+        "sweep": {
+          "idx": 142,
+          "level": 41.24,
+          "extreme": 41.15,
+          "age": 17,
+          "tf": "15m",
+          "pool_type": "SSL"
+        },
+        "sweep_tf": "15m",
+        "mss": {
+          "idx": 148,
+          "level": 42.0,
+          "tf": "5m",
+          "disp_atr": 0.7513891138442897
+        },
+        "lit": null,
+        "zone": {
+          "bottom": 41.84,
+          "top": 41.88,
+          "kind": "OB+FVG",
+          "tf": "5m"
+        },
+        "pd_zone": "پریمیوم (بالا)",
+        "fvg": null
+      },
+      "short_diag": {
+        "side": "SHORT",
+        "sweep": {
+          "idx": 155,
+          "level": 41.97,
+          "extreme": 42.34,
+          "age": 4,
+          "tf": "15m",
+          "pool_type": "BSL+EQ"
+        },
+        "sweep_tf": "15m",
+        "mss": null,
+        "lit": null,
+        "zone": {
+          "bottom": 42.16,
+          "top": 42.18,
+          "kind": "OB+FVG",
+          "tf": "5m"
+        },
+        "pd_zone": "پریمیوم (بالا)",
+        "fvg": null
       },
       "has_setup": false,
       "side": null,
@@ -109,17 +321,155 @@
       "lit_tag": null,
       "lit_quality": null,
       "analysis_fa": null,
-      "last_seen_ts": 1798018864
+      "last_seen_ts": 1798019742
+    },
+    "HYPE_USDT": {
+      "symbol": "HYPE_USDT",
+      "price": 66.42,
+      "source": "اسکنر پایه LBank (fallback)",
+      "trends": {
+        "4h": "UP",
+        "1h": "UP",
+        "15m": "DOWN"
+      },
+      "trends_all": {
+        "4h": "UP",
+        "1h": "UP",
+        "15m": "DOWN",
+        "5m": "RANGE"
+      },
+      "momentum": -4.31,
+      "pd_zone": "پریمیوم (بالا)",
+      "long_diag": {
+        "side": "LONG",
+        "sweep": {
+          "idx": 143,
+          "level": 66.65,
+          "extreme": 66.26,
+          "age": 16,
+          "tf": "5m",
+          "pool_type": "SSL+EQ"
+        },
+        "sweep_tf": "5m",
+        "mss": null,
+        "lit": null,
+        "zone": {
+          "bottom": 66.26,
+          "top": 66.32,
+          "kind": "OB+FVG",
+          "tf": "5m"
+        },
+        "pd_zone": "پریمیوم (بالا)",
+        "fvg": null
+      },
+      "short_diag": {
+        "side": "SHORT",
+        "sweep": {
+          "idx": 156,
+          "level": 66.98,
+          "extreme": 67.0,
+          "age": 3,
+          "tf": "15m",
+          "pool_type": "BSL+EQ"
+        },
+        "sweep_tf": "15m",
+        "mss": null,
+        "lit": {
+          "tf": "5m",
+          "idx": 147,
+          "confirm_idx": 150,
+          "inducement_level": 66.96,
+          "extreme": 67.0,
+          "reclaim_level": 66.64,
+          "fvg": {
+            "bottom": 66.76,
+            "top": 66.8,
+            "mid": 66.78
+          },
+          "quality": "A",
+          "score": 5.16,
+          "tag": "LIT-Short (5m, A)"
+        },
+        "zone": {
+          "bottom": 66.7,
+          "top": 66.75,
+          "kind": "OB+FVG",
+          "tf": "15m"
+        },
+        "pd_zone": "پریمیوم (بالا)",
+        "fvg": {
+          "bottom": 66.76,
+          "top": 66.8,
+          "mid": 66.78
+        }
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "tp1": null,
+      "status": null,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "lit_tag": null,
+      "lit_quality": null,
+      "analysis_fa": null,
+      "last_seen_ts": 1798019746
     },
     "XAUT_USDT": {
       "symbol": "XAUT_USDT",
-      "price": 3593.1,
+      "price": 3590.5,
       "source": "اسکنر پایه LBank (fallback)",
       "trends": {
         "4h": "UP",
         "1h": "RANGE",
         "15m": "UP"
       },
+      "trends_all": {
+        "4h": "UP",
+        "1h": "RANGE",
+        "15m": "UP",
+        "5m": "DOWN"
+      },
+      "momentum": 1.03,
+      "pd_zone": "دیسکانت (پایین)",
+      "long_diag": {
+        "side": "LONG",
+        "sweep": null,
+        "sweep_tf": null,
+        "mss": null,
+        "lit": null,
+        "zone": {
+          "bottom": 3578.3,
+          "top": 3579.6,
+          "kind": "OB+FVG",
+          "tf": "5m"
+        },
+        "pd_zone": "دیسکانت (پایین)",
+        "fvg": null
+      },
+      "short_diag": {
+        "side": "SHORT",
+        "sweep": {
+          "idx": 157,
+          "level": 3597.2,
+          "extreme": 3599.0,
+          "age": 2,
+          "tf": "15m",
+          "pool_type": "BSL+EQ"
+        },
+        "sweep_tf": "15m",
+        "mss": null,
+        "lit": null,
+        "zone": {
+          "bottom": 3592.3,
+          "top": 3593.2,
+          "kind": "OB+FVG",
+          "tf": "5m"
+        },
+        "pd_zone": "دیسکانت (پایین)",
+        "fvg": null
+      },
       "has_setup": false,
       "side": null,
       "entry": null,
@@ -131,73 +481,236 @@
       "lit_tag": null,
       "lit_quality": null,
       "analysis_fa": null,
-      "last_seen_ts": 1798018868
+      "last_seen_ts": 1798019749
     },
     "PAXG_USDT": {
       "symbol": "PAXG_USDT",
-      "price": 3589.71,
+      "price": 3587.4,
       "source": "اسکنر پایه LBank (fallback)",
       "trends": {
         "4h": "UP",
         "1h": "DOWN",
         "15m": "UP"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "lit_tag": null,
-      "lit_quality": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1798018873
+      "trends_all": {
+        "4h": "UP",
+        "1h": "DOWN",
+        "15m": "UP",
+        "5m": "DOWN"
+      },
+      "momentum": 0.35,
+      "pd_zone": "دیسکانت (پایین)",
+      "long_diag": {
+        "side": "LONG",
+        "sweep": {
+          "idx": 158,
+          "level": 3586.96,
+          "extreme": 3586.42,
+          "age": 1,
+          "tf": "15m",
+          "pool_type": "SSL"
+        },
+        "sweep_tf": "15m",
+        "mss": null,
+        "lit": {
+          "tf": "15m",
+          "idx": 143,
+          "confirm_idx": 144,
+          "inducement_level": 3567.92,
+          "extreme": 3567.63,
+          "reclaim_level": 3575.83,
+          "fvg": null,
+          "quality": "B",
+          "score": 4.17,
+          "tag": "LIT-Long (15m, B)"
+        },
+        "zone": {
+          "bottom": 3577.7,
+          "top": 3578.1,
+          "kind": "OB+FVG",
+          "tf": "5m"
+        },
+        "pd_zone": "دیسکانت (پایین)",
+        "fvg": null
+      },
+      "short_diag": {
+        "side": "SHORT",
+        "sweep": {
+          "idx": 157,
+          "level": 3594.47,
+          "extreme": 3597.25,
+          "age": 2,
+          "tf": "15m",
+          "pool_type": "BSL+EQ"
+        },
+        "sweep_tf": "15m",
+        "mss": null,
+        "lit": null,
+        "zone": {
+          "bottom": 3589.36,
+          "top": 3589.57,
+          "kind": "OB+FVG",
+          "tf": "5m"
+        },
+        "pd_zone": "دیسکانت (پایین)",
+        "fvg": null
+      },
+      "has_setup": true,
+      "side": "LONG",
+      "entry": 3577.9,
+      "sl": 3561.79945,
+      "tp1": 3620.8348,
+      "status": "[LIT-Long (15m, B)] منتظر پول‌بک به 3577.90 و تایید حمایت بمانید؛ ورود تعقیبی نزنید",
+      "sweep_pool": "SSL",
+      "sweep_tf": "15m",
+      "lit_tag": "LIT-Long (15m, B)",
+      "lit_quality": "B",
+      "analysis_fa": "ستاپ لانگ (ستاپ کوتاه‌مدت/اصلاحی)؛ روندها 4H/1H/15m: UP/DOWN/UP؛ مومنتوم +0.35. شواهد: LIT B در 15m، sweep نقدینگی و MSS تاییدشده؛ Sweep در 15m؛ ناحیه OB+FVG در 5m؛ Premium/Discount: دیسکانت (پایین). ورود 3577.90 | SL 3561.80 | TP1 3620.83 | RR خالص 1.89. ابطال: بسته‌شدن معتبر آن‌سوی حد ضرر.",
+      "last_seen_ts": 1798019752
     },
     "ZEC_USDT": {
       "symbol": "ZEC_USDT",
-      "price": 714.72,
+      "price": 710.35,
       "source": "اسکنر پایه LBank (fallback)",
       "trends": {
         "4h": "UP",
         "1h": "UP",
         "15m": "UP"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
+      "trends_all": {
+        "4h": "UP",
+        "1h": "UP",
+        "15m": "UP",
+        "5m": "DOWN"
+      },
+      "momentum": -2.6,
+      "pd_zone": "دیسکانت (پایین)",
+      "long_diag": {
+        "side": "LONG",
+        "sweep": null,
+        "sweep_tf": null,
+        "mss": null,
+        "lit": null,
+        "zone": {
+          "bottom": 709.68,
+          "top": 712.02,
+          "kind": "OB+FVG",
+          "tf": "5m"
+        },
+        "pd_zone": "دیسکانت (پایین)",
+        "fvg": null
+      },
+      "short_diag": {
+        "side": "SHORT",
+        "sweep": {
+          "idx": 156,
+          "level": 715.2,
+          "extreme": 720.09,
+          "age": 3,
+          "tf": "15m",
+          "pool_type": "BSL"
+        },
+        "sweep_tf": "15m",
+        "mss": {
+          "idx": 158,
+          "level": 712.29,
+          "tf": "5m",
+          "disp_atr": 1.5022075395004308
+        },
+        "lit": null,
+        "zone": {
+          "bottom": 712.31,
+          "top": 714.4,
+          "kind": "OB+FVG",
+          "tf": "5m"
+        },
+        "pd_zone": "دیسکانت (پایین)",
+        "fvg": null
+      },
+      "has_setup": true,
+      "side": "LONG",
+      "entry": 710.85,
+      "sl": 704.368638454,
+      "tp1": 723.8127230919,
+      "status": "قیمت در محدوده ورود است؛ منتظر تایید کندلی بمانید",
       "sweep_pool": null,
       "sweep_tf": null,
       "lit_tag": null,
       "lit_quality": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1798018877
+      "analysis_fa": "ستاپ لانگ (هم‌جهت با روند 4H/1H)؛ روندها 4H/1H/15m: UP/UP/UP؛ مومنتوم -2.60. شواهد: MSS در 5m؛ ناحیه OB+FVG در 5m؛ Premium/Discount: دیسکانت (پایین). ورود 710.8500 | SL 704.3686 | TP1 723.8127 | RR خالص 1.65. ابطال: بسته‌شدن معتبر آن‌سوی حد ضرر.",
+      "last_seen_ts": 1798019755
     },
     "AGT_USDT": {
       "symbol": "AGT_USDT",
-      "price": 0.035824,
+      "price": 0.035674,
       "source": "اسکنر پایه LBank (fallback)",
       "trends": {
         "4h": "UP",
         "1h": "UP",
-        "15m": "DOWN"
+        "15m": "UP"
       },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "tp1": null,
-      "status": null,
-      "sweep_pool": null,
-      "sweep_tf": null,
+      "trends_all": {
+        "4h": "UP",
+        "1h": "UP",
+        "15m": "UP",
+        "5m": "UP"
+      },
+      "momentum": 6.27,
+      "pd_zone": "پریمیوم (بالا)",
+      "long_diag": {
+        "side": "LONG",
+        "sweep": {
+          "idx": 151,
+          "level": 0.035537,
+          "extreme": 0.035507,
+          "age": 8,
+          "tf": "5m",
+          "pool_type": "SSL+EQ"
+        },
+        "sweep_tf": "5m",
+        "mss": {
+          "idx": 157,
+          "level": 0.035849,
+          "tf": "5m",
+          "disp_atr": 1.2399619746736346
+        },
+        "lit": null,
+        "zone": {
+          "bottom": 0.035522,
+          "top": 0.035537,
+          "kind": "OB+FVG",
+          "tf": "15m"
+        },
+        "pd_zone": "پریمیوم (بالا)",
+        "fvg": null
+      },
+      "short_diag": {
+        "side": "SHORT",
+        "sweep": null,
+        "sweep_tf": null,
+        "mss": null,
+        "lit": null,
+        "zone": {
+          "bottom": 0.036024,
+          "top": 0.036231,
+          "kind": "OB",
+          "tf": "5m"
+        },
+        "pd_zone": "پریمیوم (بالا)",
+        "fvg": null
+      },
+      "has_setup": true,
+      "side": "LONG",
+      "entry": 0.0355295,
+      "sl": 0.0349570464,
+      "tp1": 0.0366744072,
+      "status": "منتظر پول‌بک به 0.03553 و تایید حمایت بمانید؛ ورود تعقیبی نزنید",
+      "sweep_pool": "SSL+EQ",
+      "sweep_tf": "5m",
       "lit_tag": null,
       "lit_quality": null,
-      "analysis_fa": null,
-      "last_seen_ts": 1798018881
+      "analysis_fa": "ستاپ لانگ (هم‌جهت با روند 4H/1H)؛ روندها 4H/1H/15m: UP/UP/UP؛ مومنتوم +6.27. شواهد: Sweep در 5m؛ MSS در 5m؛ ناحیه OB+FVG در 15m؛ Premium/Discount: پریمیوم (بالا). ورود 0.03553 | SL 0.03496 | TP1 0.03667 | RR خالص 1.79. ابطال: بسته‌شدن معتبر آن‌سوی حد ضرر.",
+      "last_seen_ts": 1798019758
     }
   },
   "journal": {
