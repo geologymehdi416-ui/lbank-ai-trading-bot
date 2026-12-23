@@ -64,7 +64,7 @@ def _http_get_json(url: str, timeout: int = 12):
 
 def _finalize_rows(dedup: dict):
     rows = [dedup[k] for k in sorted(dedup)]
-    return rows[-120:]
+    return rows[-150:]
 
 
 def _parse_rows(series, vol_idx: int = 5):
@@ -86,7 +86,7 @@ def _parse_rows(series, vol_idx: int = 5):
     return _finalize_rows(dedup)
 
 
-def fetch_lbank_klines(sym: str, tf: str = "minute15", size: int = 120):
+def fetch_lbank_klines(sym: str, tf: str = "minute15", size: int = 150):
     # LBank requires a start time (seconds) for kline requests
     params = {
         "symbol": sym.lower(),
@@ -103,7 +103,7 @@ def fetch_lbank_klines(sym: str, tf: str = "minute15", size: int = 120):
     return _parse_rows(data.get("data") if isinstance(data, dict) else [])
 
 
-def fetch_okx_candles(inst_id: str, bar: str = "15m", limit: int = 120):
+def fetch_okx_candles(inst_id: str, bar: str = "15m", limit: int = 150):
     url = f"{OKX_BASE}/api/v5/market/candles?" + urllib.parse.urlencode(
         {"instId": inst_id, "bar": bar, "limit": limit}
     )
@@ -144,7 +144,7 @@ def fetch_kraken_klines(sym: str, interval: int = 15):
     return _parse_rows(series, vol_idx=6)
 
 
-def fetch_binance_klines(sym: str, interval: str = "15m", limit: int = 120):
+def fetch_binance_klines(sym: str, interval: str = "15m", limit: int = 150):
     pair = sym.replace("_", "").upper()
     url = f"{BINANCE_BASE}/api/v3/klines?" + urllib.parse.urlencode(
         {"symbol": pair, "interval": interval, "limit": limit}
@@ -170,7 +170,7 @@ def fetch_klines(sym: str):
     for name, fn in providers:
         now_ts = int(time.time())
         rows = [r for r in fn(sym) if r[0] + CANDLE_SEC <= now_ts]
-        if len(rows) >= 30:
+        if len(rows) >= 120:
             return rows, name
         if len(rows) > len(best_rows):
             best_rows, best_src = rows, name
@@ -456,7 +456,7 @@ def main():
         if len(rows) < 120:
             lines.append(f"• {name}: داده ناقص (n={len(rows)})")
         else:
-            a = analyze(rows)
+            a = analyze(rows[-120:])  # same window as backtest
             last_ts = rows[-1][0]
             delay = now_ts - (last_ts + CANDLE_SEC)
             pos = next((x for x in state["open"] if x["symbol"] == sym), None)
