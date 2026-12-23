@@ -1,296 +1,920 @@
-#!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Safer structural analyst for the LBank ICT/SMC scanner.
 
-Drop-in replacement for the existing pro_trader_engine.py.
-Public function signatures and return keys are kept compatible.
-This module is analysis-only; it does not place orders.
 """
-from __future__ import annotations
+PRO TRADER ENGINE
+Version: 2.0
 
-import math
+Structural market analysis:
+- Key Support / Resistance
+- Market Phase
+- Sweep / Reclaim / Hold detection
+- Fibonacci active leg
+- OTE zones
+- Unified structure analysis
+
+Compatible with signal_scanner.py imports:
+    compute_fib_levels
+    detect_key_sr_levels
+    detect_lit_setup
+    detect_market_phase
+    analyze_pro_structure
+"""
+
 from typing import Any, Dict, List, Optional, Tuple
+import math
 
-Pivot = Tuple[int, float]
+
+# ============================================================
+# CONFIG
+# ============================================================
+
+DEFAULT_PIVOT_LEFT = 3
+DEFAULT_PIVOT_RIGHT = 3
+DEFAULT_SR_CLUSTER_ATR = 0.35
+DEFAULT_SR_MAX_LEVELS = 8
+DEFAULT_LIT_LOOKBACK = 30
+DEFAULT_LIT_PEN_ATR = 0.05
+DEFAULT_FIB_MIN_LEG_ATR = 1.5
 
 
-def _f(x: Any, default: float = 0.0) -> float:
+# ============================================================
+# SAFE HELPERS
+# ============================================================
+
+def _f(value: Any, default: float = 0.0) -> float:
     try:
-        v = float(x)
-        return v if math.isfinite(v) else default
-    except (TypeError, ValueError):
-        return default
+        x = float(value)
+        if math.isfinite(x):
+            return x
+    except (TypeError, ValueError, OverflowError):
+        pass
+    return default
 
 
-def _valid_pivots(points: List[Pivot], n: int) -> List[Pivot]:
-    out: List[Pivot] = []
-    for item in points or []:
-        try:
-            i, v = int(item[0]), _f(item[1], -1.0)
-        except (TypeError, ValueError, IndexError):
+def _get(obj: Any, key: str, default: Any = None) -> Any:
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _candle_value(candle: Any, key: str) -> float:
+    aliases = {
+        "o": ("o", "open"),
+        "h": ("h", "high"),
+        "l": ("l", "low"),
+        "c": ("c", "close"),
+        "v": ("v", "volume"),
+    }
+    for name in aliases.get(key, (key,)):
+        value = _get(candle, name, None)
+        if value is not None:
+            return _f(value)
+    return 0.0
+
+
+def _candles(d: Any) -> List[Any]:
+    if isinstance(d, dict):
+        cs = d.get("cs", [])
+    else:
+        cs = getattr(d, "cs", [])
+    try:
+        return list(cs or [])
+    except TypeError:
+        return []
+
+
+def _atr(d: Any) -> float:
+    value = _get(d, "atr", 0.0)
+    if isinstance(value, (list, tuple)):
+        values = [_f(x) for x in value if _f(x) > 0]
+        return values[-1] if values else 0.0
+    return _f(value)
+
+
+def _ohlc(d: Any) -> Tuple[List[float], List[float], List[float], List[float]]:
+    cs = _candles(d)
+    opens, highs, lows, closes = [], [], [], []
+
+    for candle in cs:
+        o = _candle_value(candle, "o")
+        h = _candle_value(candle, "h")
+        l = _candle_value(candle, "l")
+        c = _candle_value(candle, "c")
+
+        if h <= 0 or l <= 0 or c <= 0 or h < l:
             continue
-        if 0 <= i < n and v > 0:
-            out.append((i, v))
-    return sorted(set(out), key=lambda x: x[0])
+
+        opens.append(o if o > 0 else c)
+        highs.append(h)
+        lows.append(l)
+        closes.append(c)
+
+    return opens, highs, lows, closes
 
 
-def _cluster_points(points: List[Pivot], tol: float, kind: str, n: int) -> List[Dict[str, Any]]:
-    """Cluster pivots of one type only; support and resistance never mix."""
-    clusters: List[Dict[str, Any]] = []
-    for idx, val in sorted(points, key=lambda x: x[1]):
-        hit = None
-        for cl in clusters:
-            if abs(cl["level"] - val) <= tol:
-                hit = cl
-                break
-        if hit is None:
-            clusters.append({"level": val, "touches": 1, "last_idx": idx, "first_idx": idx})
+def _tf_name(d: Any) -> str:
+    return str(_get(d, "name", "unknown"))
+
+
+def _safe_ratio(a: float, b: float) -> float:
+    if b == 0:
+        return 0.0
+    return a / b
+
+
+# ============================================================
+# PIVOT DETECTION
+# ============================================================
+
+def _valid_pivots(
+    highs: List[float],
+    lows: List[float],
+    left: int = DEFAULT_PIVOT_LEFT,
+    right: int = DEFAULT_PIVOT_RIGHT,
+) -> List[Dict[str, Any]]:
+    """
+    Detect confirmed swing highs and lows.
+
+    A pivot is confirmed only after `right` candles have closed.
+    The returned index always belongs to the supplied timeframe.
+    """
+
+    n = min(len(highs), len(lows))
+    if n < left + right + 3:
+        return []
+
+    left = max(1, int(left))
+    right = max(1, int(right))
+
+    pivots = []
+
+    for i in range(left, n - right):
+        high = highs[i]
+        low = lows[i]
+
+        left_highs = highs[i - left:i]
+        right_highs = highs[i + 1:i + right + 1]
+
+        left_lows = lows[i - left:i]
+        right_lows = lows[i + 1:i + right + 1]
+
+        is_high = (
+            all(high >= x for x in left_highs)
+            and all(high > x for x in right_highs)
+        )
+
+        is_low = (
+            all(low <= x for x in left_lows)
+            and all(low < x for x in right_lows)
+        )
+
+        if is_high:
+            pivots.append({
+                "index": i,
+                "price": high,
+                "type": "high",
+            })
+
+        if is_low:
+            pivots.append({
+                "index": i,
+                "price": low,
+                "type": "low",
+            })
+
+    pivots.sort(key=lambda x: (x["index"], x["type"]))
+
+    # Remove duplicate same-type pivots at the same index.
+    result = []
+    seen = set()
+
+    for p in pivots:
+        key = (p["index"], p["type"])
+        if key not in seen:
+            result.append(p)
+            seen.add(key)
+
+    return result
+
+
+# ============================================================
+# SUPPORT / RESISTANCE CLUSTERING
+# ============================================================
+
+def _cluster_points(
+    points: List[Dict[str, Any]],
+    tolerance: float,
+    max_levels: int = DEFAULT_SR_MAX_LEVELS,
+) -> List[Dict[str, Any]]:
+    """
+    Cluster nearby pivot prices.
+
+    Each level contains:
+        price, kind, touches, strength, last_index,
+        recency, distance_pct
+    """
+
+    if not points:
+        return []
+
+    tolerance = max(0.0, tolerance)
+    groups = []
+
+    ordered = sorted(points, key=lambda x: x["price"])
+
+    for point in ordered:
+        price = _f(point.get("price"))
+        if price <= 0:
+            continue
+
+        if not groups:
+            groups.append([point])
+            continue
+
+        current_prices = [_f(x["price"]) for x in groups[-1]]
+        center = sum(current_prices) / len(current_prices)
+
+        if abs(price - center) <= tolerance:
+            groups[-1].append(point)
         else:
-            count = hit["touches"]
-            hit["level"] = (hit["level"] * count + val) / (count + 1)
-            hit["touches"] = count + 1
-            hit["last_idx"] = max(hit["last_idx"], idx)
-            hit["first_idx"] = min(hit["first_idx"], idx)
-    for cl in clusters:
-        cl["kind"] = kind
-        cl["recency"] = cl["last_idx"] / max(n - 1, 1)
-    return clusters
+            groups.append([point])
+
+    levels = []
+
+    for group in groups:
+        prices = [_f(x["price"]) for x in group]
+        indices = [int(x["index"]) for x in group]
+
+        center = sum(prices) / len(prices)
+        touches = len(group)
+        last_index = max(indices)
+
+        # A level with more confirmed reactions is stronger.
+        strength = min(100.0, 25.0 + touches * 15.0)
+
+        levels.append({
+            "price": center,
+            "low": min(prices),
+            "high": max(prices),
+            "touches": touches,
+            "strength": round(strength, 2),
+            "last_index": last_index,
+            "kind": group[0].get("type", "unknown"),
+        })
+
+    levels.sort(
+        key=lambda x: (
+            x["strength"],
+            x["last_index"],
+        ),
+        reverse=True,
+    )
+
+    return levels[:max(1, int(max_levels))]
 
 
 def detect_key_sr_levels(
-    highs: List[Pivot], lows: List[Pivot], closes: List[float],
-    atr_val: float, price: float, max_levels: int = 4,
-) -> Dict[str, List[Dict[str, Any]]]:
-    """Return separately clustered supports/resistances with transparent scores."""
-    n = max(len(closes), 1)
-    price = _f(price)
-    if price <= 0:
-        return {"supports": [], "resistances": []}
-    tol = max(_f(atr_val) * 0.35, price * 0.0015, 1e-9)
-    hs, ls = _valid_pivots(highs, n), _valid_pivots(lows, n)
-    supports: List[Dict[str, Any]] = []
-    resistances: List[Dict[str, Any]] = []
-
-    for kind, pivots in (("S", ls), ("R", hs)):
-        for cl in _cluster_points(pivots, tol, kind, n):
-            lvl = cl["level"]
-            # Keep only levels on the correct side of the current market.
-            if kind == "S" and lvl >= price:
-                continue
-            if kind == "R" and lvl <= price:
-                continue
-            dist_pct = abs(price - lvl) / price * 100.0
-            strength = cl["touches"] * 2.0 + cl["recency"] * 3.0 - min(dist_pct, 5.0) * 0.3
-            item = {
-                "price": round(lvl, 10), "touches": cl["touches"],
-                "recency": round(cl["recency"], 3),
-                "dist_pct": round(dist_pct, 3),
-                "strength": round(strength, 2),
-                "kind": "SUPPORT" if kind == "S" else "RESISTANCE",
-            }
-            (supports if kind == "S" else resistances).append(item)
-
-    supports.sort(key=lambda x: (x["dist_pct"], -x["strength"]))
-    resistances.sort(key=lambda x: (x["dist_pct"], -x["strength"]))
-    return {"supports": supports[:max(1, max_levels)], "resistances": resistances[:max(1, max_levels)]}
-
-
-def detect_market_phase(
-    cs: Any, atr_val: float, highs: List[Pivot], lows: List[Pivot],
+    d: Any,
+    max_levels: int = DEFAULT_SR_MAX_LEVELS,
+    left: int = DEFAULT_PIVOT_LEFT,
+    right: int = DEFAULT_PIVOT_RIGHT,
 ) -> Dict[str, Any]:
-    """Conservative regime label; wick/range evidence alone is not called accumulation."""
-    c, h, l, o = cs.c, cs.h, cs.l, cs.o
-    n = len(c)
-    a = _f(atr_val)
-    if n < 25 or a <= 0:
-        return {"phase": "UNKNOWN", "label": "نامشخص", "range_high": None, "range_low": None}
+    """
+    Return separate support and resistance levels.
 
-    win_h, win_l = max(h[-24:]), min(l[-24:])
-    span = win_h - win_l
-    last_c = c[-1]
-    pos = ((last_c - win_l) / span * 100.0) if span > 0 else 50.0
-    compressed = span <= a * 5.5
+    Compatible return structure:
+        {
+            "tf": "...",
+            "supports": [...],
+            "resistances": [...],
+            "current_price": float,
+            "atr": float
+        }
+    """
 
-    low_rejects = high_rejects = 0
-    for i in range(max(0, n - 16), n):
-        rng = max(h[i] - l[i], 1e-12)
-        body_hi, body_lo = max(o[i], c[i]), min(o[i], c[i])
-        if body_lo - l[i] > rng * 0.45 and c[i] >= o[i]:
-            low_rejects += 1
-        if h[i] - body_hi > rng * 0.45 and c[i] <= o[i]:
-            high_rejects += 1
+    opens, highs, lows, closes = _ohlc(d)
 
-    hs, ls = _valid_pivots(highs, n), _valid_pivots(lows, n)
-    last_hi = hs[-1][1] if hs else win_h
-    last_lo = ls[-1][1] if ls else win_l
-    # Require actual structure evidence before assigning accumulation/distribution.
-    recent_higher_lows = len(ls) >= 2 and ls[-1][1] > ls[-2][1]
-    recent_lower_highs = len(hs) >= 2 and hs[-1][1] < hs[-2][1]
+    if len(closes) < 12:
+        return {
+            "tf": _tf_name(d),
+            "supports": [],
+            "resistances": [],
+            "current_price": closes[-1] if closes else 0.0,
+            "atr": _atr(d),
+        }
 
-    if compressed and low_rejects >= high_rejects + 2 and pos <= 55 and recent_higher_lows:
-        phase, label = "ACCUMULATION", "انباشت احتمالی (نیازمند شکست تأییدی)"
-    elif compressed and high_rejects >= low_rejects + 2 and pos >= 45 and recent_lower_highs:
-        phase, label = "DISTRIBUTION", "توزیع احتمالی (نیازمند شکست تأییدی)"
-    elif last_c > last_hi + 0.05 * a and pos > 60:
-        phase, label = "TREND_UP", "روند صعودی"
-    elif last_c < last_lo - 0.05 * a and pos < 40:
-        phase, label = "TREND_DOWN", "روند نزولی"
-    else:
-        phase, label = "RANGE", "نوسان / رنج"
+    pivots = _valid_pivots(highs, lows, left, right)
+
+    atr = _atr(d)
+    if atr <= 0:
+        recent_ranges = [
+            highs[i] - lows[i]
+            for i in range(max(0, len(highs) - 14), len(highs))
+        ]
+        atr = sum(recent_ranges) / len(recent_ranges) if recent_ranges else 0.0
+
+    tolerance = max(
+        atr * DEFAULT_SR_CLUSTER_ATR,
+        closes[-1] * 0.0005,
+    )
+
+    high_points = [p for p in pivots if p["type"] == "high"]
+    low_points = [p for p in pivots if p["type"] == "low"]
+
+    resistances = _cluster_points(
+        high_points,
+        tolerance,
+        max_levels,
+    )
+
+    supports = _cluster_points(
+        low_points,
+        tolerance,
+        max_levels,
+    )
+
+    current = closes[-1]
+    total = max(1, len(closes) - 1)
+
+    for level in supports + resistances:
+        level["distance_pct"] = round(
+            abs(level["price"] - current) / current * 100,
+            4,
+        ) if current else 0.0
+
+        level["recency"] = round(
+            level["last_index"] / total,
+            4,
+        )
+
+    # Nearest levels are more useful for immediate analysis.
+    supports.sort(
+        key=lambda x: (
+            x["price"] > current,
+            abs(current - x["price"]),
+        )
+    )
+
+    resistances.sort(
+        key=lambda x: (
+            x["price"] < current,
+            abs(current - x["price"]),
+        )
+    )
 
     return {
-        "phase": phase, "label": label, "range_high": win_h,
-        "range_low": win_l, "box_pos_pct": round(pos, 1),
-        "compressed": compressed, "lower_wick_rejections": low_rejects,
-        "upper_wick_rejections": high_rejects,
+        "tf": _tf_name(d),
+        "supports": supports,
+        "resistances": resistances,
+        "current_price": current,
+        "atr": atr,
     }
 
+
+# ============================================================
+# MARKET PHASE
+# ============================================================
+
+def detect_market_phase(d: Any) -> Dict[str, Any]:
+    """
+    Conservative market-phase classification.
+
+    Possible phases:
+        bullish
+        bearish
+        ranging
+        transition
+        unknown
+    """
+
+    opens, highs, lows, closes = _ohlc(d)
+
+    if len(closes) < 20:
+        return {
+            "phase": "unknown",
+            "label": "نامشخص",
+            "confidence": 0,
+            "reason": "داده کافی نیست",
+            "trend": "unknown",
+        }
+
+    pivots = _valid_pivots(highs, lows)
+
+    swing_highs = [p for p in pivots if p["type"] == "high"]
+    swing_lows = [p for p in pivots if p["type"] == "low"]
+
+    if len(swing_highs) < 2 or len(swing_lows) < 2:
+        return {
+            "phase": "transition",
+            "label": "گذار",
+            "confidence": 25,
+            "reason": "پیوت کافی برای تأیید روند وجود ندارد",
+            "trend": "neutral",
+        }
+
+    h1, h2 = swing_highs[-2], swing_highs[-1]
+    l1, l2 = swing_lows[-2], swing_lows[-1]
+
+    higher_high = h2["price"] > h1["price"]
+    higher_low = l2["price"] > l1["price"]
+
+    lower_high = h2["price"] < h1["price"]
+    lower_low = l2["price"] < l1["price"]
+
+    current = closes[-1]
+    atr = _atr(d)
+
+    if atr <= 0:
+        ranges = [
+            highs[i] - lows[i]
+            for i in range(max(0, len(highs) - 14), len(highs))
+        ]
+        atr = sum(ranges) / len(ranges) if ranges else 0.0
+
+    if higher_high and higher_low:
+        return {
+            "phase": "bullish",
+            "label": "روند صعودی",
+            "confidence": 85,
+            "reason": "ساختار HH و HL تأیید شده",
+            "trend": "bullish",
+            "last_swing_high": h2["price"],
+            "last_swing_low": l2["price"],
+            "current_price": current,
+        }
+
+    if lower_high and lower_low:
+        return {
+            "phase": "bearish",
+            "label": "روند نزولی",
+            "confidence": 85,
+            "reason": "ساختار LH و LL تأیید شده",
+            "trend": "bearish",
+            "last_swing_high": h2["price"],
+            "last_swing_low": l2["price"],
+            "current_price": current,
+        }
+
+    recent_range = max(highs[-20:]) - min(lows[-20:])
+    range_ratio = _safe_ratio(recent_range, atr)
+
+    if range_ratio < 5.0:
+        return {
+            "phase": "ranging",
+            "label": "رنج",
+            "confidence": 65,
+            "reason": "ساختار جهت‌دار واضح نیست و دامنه نوسان محدود است",
+            "trend": "neutral",
+            "current_price": current,
+        }
+
+    return {
+        "phase": "transition",
+        "label": "گذار / تغییر ساختار",
+        "confidence": 50,
+        "reason": "ساختار HH/HL یا LH/LL کامل نیست",
+        "trend": "neutral",
+        "current_price": current,
+    }
+
+
+# ============================================================
+# LIQUIDITY SWEEP / RECLAIM / HOLD
+# ============================================================
 
 def detect_lit_setup(
-    cs: Any, atr_val: float, side: str, lookback: int = 24,
+    d: Any,
+    side: str,
+    lookback: int = DEFAULT_LIT_LOOKBACK,
+    pen_atr: float = DEFAULT_LIT_PEN_ATR,
 ) -> Optional[Dict[str, Any]]:
-    """Detect a swept/reclaimed inducement level only after at least one later bar.
-
-    The last candle is not treated as 'held' because no subsequent candle exists
-    to validate that the sweep held. Input candles should be closed candles.
     """
-    c, h, l, o = cs.c, cs.h, cs.l, cs.o
-    n, a = len(c), _f(atr_val)
-    if n < 16 or a <= 0 or side not in ("LONG", "SHORT"):
-        return None
-    pen = a * 0.06
-    start = max(4, n - max(2, lookback))
+    Detect a liquidity sweep, reclaim and subsequent hold.
 
-    for j in range(n - 2, start - 1, -1):  # j <= n-2: require a later bar
-        prior_lo = l[max(0, j - 7):j]
-        prior_hi = h[max(0, j - 7):j]
-        if not prior_lo or not prior_hi:
-            continue
-        if side == "LONG":
-            level = min(prior_lo)
-            swept = l[j] < level - pen
-            reclaimed = c[j] > level and c[j] > o[j]
-            held = min(l[j + 1:n]) >= l[j] - a * 0.10
-            if swept and reclaimed and held:
-                target = max(h[max(0, j - 8):n])
-                return {"side": "LONG", "inducement_level": level,
-                        "sweep_extreme": l[j], "reclaim_close": c[j],
-                        "target_high": target, "bar_age": n - 1 - j,
-                        "confirmed": True, "confirmation_bars": n - 1 - j}
-        else:
-            level = max(prior_hi)
-            swept = h[j] > level + pen
-            rejected = c[j] < level and c[j] < o[j]
-            held = max(h[j + 1:n]) <= h[j] + a * 0.10
-            if swept and rejected and held:
-                target = min(l[max(0, j - 8):n])
-                return {"side": "SHORT", "inducement_level": level,
-                        "sweep_extreme": h[j], "reclaim_close": c[j],
-                        "target_low": target, "bar_age": n - 1 - j,
-                        "confirmed": True, "confirmation_bars": n - 1 - j}
+    IMPORTANT:
+    This function does NOT claim that displacement and MSS
+    have been confirmed. The scanner must confirm those separately.
+
+    LONG:
+        Price sweeps below a prior swing low,
+        closes back above the swept level,
+        and a later candle holds above that level.
+
+    SHORT:
+        Price sweeps above a prior swing high,
+        closes back below the swept level,
+        and a later candle holds below that level.
+    """
+
+    side = str(side).upper()
+
+    if side not in ("LONG", "SHORT"):
+        return None
+
+    opens, highs, lows, closes = _ohlc(d)
+    n = len(closes)
+
+    if n < 12:
+        return None
+
+    atr = _atr(d)
+    if atr <= 0:
+        ranges = [
+            highs[i] - lows[i]
+            for i in range(max(0, n - 14), n)
+        ]
+        atr = sum(ranges) / len(ranges) if ranges else 0.0
+
+    if atr <= 0:
+        return None
+
+    lookback = max(8, min(int(lookback), n - 5))
+    start = max(3, n - lookback - 3)
+
+    pivots = _valid_pivots(highs, lows)
+
+    if side == "LONG":
+        candidates = [
+            p for p in pivots
+            if p["type"] == "low"
+            and start <= p["index"] < n - 2
+        ]
+    else:
+        candidates = [
+            p for p in pivots
+            if p["type"] == "high"
+            and start <= p["index"] < n - 2
+        ]
+
+    if not candidates:
+        return None
+
+    # Evaluate the most recent candidate first.
+    candidates.sort(key=lambda p: p["index"], reverse=True)
+
+    penetration = max(0.0, float(pen_atr)) * atr
+
+    for pivot in candidates:
+        level = _f(pivot["price"])
+        pivot_i = int(pivot["index"])
+
+        # A sweep must happen after the pivot is confirmed.
+        for sweep_i in range(n - 2, pivot_i + 1, -1):
+            if side == "LONG":
+                swept = lows[sweep_i] < level - penetration
+                reclaimed = closes[sweep_i] > level
+                extreme = lows[sweep_i]
+            else:
+                swept = highs[sweep_i] > level + penetration
+                reclaimed = closes[sweep_i] < level
+                extreme = highs[sweep_i]
+
+            if not (swept and reclaimed):
+                continue
+
+            # Require at least one later closed candle.
+            later_indices = range(sweep_i + 1, n)
+
+            held = False
+            hold_index = None
+
+            for j in later_indices:
+                if side == "LONG":
+                    if closes[j] > level and lows[j] > extreme:
+                        held = True
+                        hold_index = j
+                        break
+                else:
+                    if closes[j] < level and highs[j] < extreme:
+                        held = True
+                        hold_index = j
+                        break
+
+            if not held:
+                continue
+
+            age = n - 1 - sweep_i
+
+            return {
+                "side": side,
+                "tf": _tf_name(d),
+                "confirmed": True,
+                "type": "sweep_reclaim_hold",
+                "level": level,
+                "extreme": extreme,
+                "pivot_idx": pivot_i,
+                "idx": sweep_i,
+                "hold_idx": hold_index,
+                "age": age,
+                "atr": atr,
+                "penetration": abs(level - extreme),
+                "reason": (
+                    "Sweep + Reclaim + Hold"
+                    if side == "LONG"
+                    else "Sweep + Reclaim + Hold"
+                ),
+                "requires_mss": True,
+            }
+
     return None
 
+
+# ============================================================
+# ACTIVE FIBONACCI LEG
+# ============================================================
 
 def _select_active_leg(
-    highs: List[Pivot], lows: List[Pivot], n: int, cutoff: int, min_span: float,
+    pivots: List[Dict[str, Any]],
+    min_leg_size: float = 0.0,
 ) -> Optional[Dict[str, Any]]:
-    """Choose the most recent chronological alternating pivot leg, not unrelated extremes."""
-    pivots: List[Tuple[int, str, float]] = []
-    pivots.extend((i, "H", v) for i, v in highs if i >= cutoff)
-    pivots.extend((i, "L", v) for i, v in lows if i >= cutoff)
-    pivots.sort(key=lambda x: x[0])
-    # Collapse consecutive same-type pivots to the more extreme one.
-    clean: List[Tuple[int, str, float]] = []
-    for p in pivots:
-        if clean and clean[-1][1] == p[1]:
-            old = clean[-1]
-            if (p[2] > old[2]) if p[1] == "H" else (p[2] < old[2]):
-                clean[-1] = p
+    """
+    Select the latest chronological alternating swing leg.
+
+    Returns:
+        bullish: low -> high
+        bearish: high -> low
+    """
+
+    if len(pivots) < 2:
+        return None
+
+    ordered = sorted(pivots, key=lambda p: p["index"])
+
+    # Collapse consecutive pivots of the same type.
+    alternating = []
+
+    for pivot in ordered:
+        if not alternating:
+            alternating.append(pivot)
+            continue
+
+        previous = alternating[-1]
+
+        if pivot["type"] == previous["type"]:
+            if pivot["type"] == "high":
+                if pivot["price"] > previous["price"]:
+                    alternating[-1] = pivot
+            else:
+                if pivot["price"] < previous["price"]:
+                    alternating[-1] = pivot
         else:
-            clean.append(p)
-    # Walk backwards; the latest valid, sufficiently large completed impulse wins.
-    for a, b in zip(reversed(clean[:-1]), reversed(clean[1:])):
-        if a[1] == b[1]:
+            alternating.append(pivot)
+
+    if len(alternating) < 2:
+        return None
+
+    # Find the latest meaningful alternating leg.
+    for i in range(len(alternating) - 1, 0, -1):
+        first = alternating[i - 1]
+        second = alternating[i]
+
+        size = abs(second["price"] - first["price"])
+
+        if size < min_leg_size:
             continue
-        lo = min(a[2], b[2]); hi = max(a[2], b[2]); diff = hi - lo
-        if diff < min_span:
-            continue
-        if a[1] == "L" and b[1] == "H":
-            return {"direction": "UP", "low_idx": a[0], "high_idx": b[0],
-                    "swing_low": a[2], "swing_high": b[2], "span": diff}
-        if a[1] == "H" and b[1] == "L":
-            return {"direction": "DOWN", "high_idx": a[0], "low_idx": b[0],
-                    "swing_high": a[2], "swing_low": b[2], "span": diff}
+
+        if first["type"] == "low" and second["type"] == "high":
+            return {
+                "direction": "bullish",
+                "start": first["price"],
+                "end": second["price"],
+                "start_idx": first["index"],
+                "end_idx": second["index"],
+                "size": size,
+            }
+
+        if first["type"] == "high" and second["type"] == "low":
+            return {
+                "direction": "bearish",
+                "start": first["price"],
+                "end": second["price"],
+                "start_idx": first["index"],
+                "end_idx": second["index"],
+                "size": size,
+            }
+
     return None
 
 
-def compute_fib_levels(
-    highs: List[Pivot], lows: List[Pivot], cs: Any, atr_val: float,
-    price: float, lookback_bars: int = 100,
-) -> Optional[Dict[str, Any]]:
-    """Compute retracements from the latest valid alternating impulse leg."""
-    n = len(cs.c)
-    a, price = _f(atr_val), _f(price)
-    if n < 10 or a <= 0 or price <= 0:
-        return None
-    cutoff = max(0, n - max(10, lookback_bars))
-    hs, ls = _valid_pivots(highs, n), _valid_pivots(lows, n)
-    leg = _select_active_leg(hs, ls, n, cutoff, a * 0.8)
-    if leg is None:
-        # Fallback still requires chronological ordering of actual extrema.
-        hi_candidates = [(i, _f(v)) for i, v in enumerate(cs.h[cutoff:], cutoff)]
-        lo_candidates = [(i, _f(v)) for i, v in enumerate(cs.l[cutoff:], cutoff)]
-        hi_i, hi_v = max(hi_candidates, key=lambda x: x[1])
-        lo_i, lo_v = min(lo_candidates, key=lambda x: x[1])
-        if abs(hi_v - lo_v) < a * 0.8:
-            return None
-        # A window's absolute extremes are accepted only if they form a plausible
-        # chronological leg; otherwise report no fib instead of a misleading one.
-        if lo_i < hi_i:
-            leg = {"direction": "UP", "low_idx": lo_i, "high_idx": hi_i,
-                   "swing_low": lo_v, "swing_high": hi_v, "span": hi_v - lo_v}
-        elif hi_i < lo_i:
-            leg = {"direction": "DOWN", "high_idx": hi_i, "low_idx": lo_i,
-                   "swing_high": hi_v, "swing_low": lo_v, "span": hi_v - lo_v}
-        else:
-            return None
+def compute_fib_levels(d: Any) -> Dict[str, Any]:
+    """
+    Calculate Fibonacci retracement levels from the latest
+    confirmed chronological swing leg.
 
-    hi, lo, span = leg["swing_high"], leg["swing_low"], leg["span"]
-    if hi <= lo or span < a * 0.8:
-        return None
-    direction = leg["direction"]
-    ratios = (0.236, 0.382, 0.5, 0.618, 0.705, 0.786)
-    levels: Dict[str, float] = {}
-    for r in ratios:
-        # Both formulas are measured from the impulse endpoint back into the leg.
-        level = hi - r * span if direction == "UP" else lo + r * span
-        levels[f"{r:.3f}".rstrip("0").rstrip(".")] = round(level, 10)
-    nearest_name, nearest_price, nearest_dist = "", 0.0, float("inf")
-    for name, level in levels.items():
-        dist = abs(price - level) / price * 100.0
-        if dist < nearest_dist:
-            nearest_name, nearest_price, nearest_dist = name, level, dist
+    Returns:
+        direction
+        start
+        end
+        levels
+        ote_low
+        ote_high
+        ote_mid
+    """
+
+    opens, highs, lows, closes = _ohlc(d)
+
+    if len(closes) < 15:
+        return {
+            "tf": _tf_name(d),
+            "direction": "unknown",
+            "levels": {},
+            "ote_low": None,
+            "ote_high": None,
+            "ote_mid": None,
+        }
+
+    atr = _atr(d)
+
+    if atr <= 0:
+        ranges = [
+            highs[i] - lows[i]
+            for i in range(max(0, len(highs) - 14), len(highs))
+        ]
+        atr = sum(ranges) / len(ranges) if ranges else 0.0
+
+    pivots = _valid_pivots(highs, lows)
+
+    leg = _select_active_leg(
+        pivots,
+        min_leg_size=atr * DEFAULT_FIB_MIN_LEG_ATR,
+    )
+
+    if not leg:
+        return {
+            "tf": _tf_name(d),
+            "direction": "unknown",
+            "levels": {},
+            "ote_low": None,
+            "ote_high": None,
+            "ote_mid": None,
+        }
+
+    start = _f(leg["start"])
+    end = _f(leg["end"])
+    size = abs(end - start)
+
+    if size <= 0:
+        return {
+            "tf": _tf_name(d),
+            "direction": "unknown",
+            "levels": {},
+            "ote_low": None,
+            "ote_high": None,
+            "ote_mid": None,
+        }
+
+    ratios = (
+        0.236,
+        0.382,
+        0.500,
+        0.618,
+        0.650,
+        0.705,
+        0.786,
+    )
+
+    levels = {}
+
+    for ratio in ratios:
+        if leg["direction"] == "bullish":
+            price = end - size * ratio
+        else:
+            price = end + size * ratio
+
+        levels[str(ratio)] = price
+
+    # OTE region: 0.618 to 0.705.
+    ote_a = levels["0.618"]
+    ote_b = levels["0.705"]
+
+    ote_low = min(ote_a, ote_b)
+    ote_high = max(ote_a, ote_b)
+    ote_mid = (ote_low + ote_high) / 2.0
+
     return {
-        "direction": direction, "swing_high": hi, "swing_low": lo,
-        "swing_high_idx": leg["high_idx"], "swing_low_idx": leg["low_idx"],
-        "levels": levels, "nearest_fib": nearest_name,
-        "nearest_fib_price": nearest_price,
-        "nearest_dist_pct": round(nearest_dist, 3),
-        "ote_low": min(levels["0.618"], levels["0.705"]),
-        "ote_high": max(levels["0.618"], levels["0.705"]),
-        "leg_span_atr": round(span / a, 2),
+        "tf": _tf_name(d),
+        "direction": leg["direction"],
+        "start": start,
+        "end": end,
+        "start_idx": leg["start_idx"],
+        "end_idx": leg["end_idx"],
+        "leg_size": size,
+        "levels": levels,
+        "ote_low": ote_low,
+        "ote_high": ote_high,
+        "ote_mid": ote_mid,
     }
 
 
-def analyze_pro_structure(tf_name: str, d: Dict[str, Any], price: float) -> Dict[str, Any]:
-    """Run S/R, phase, confirmed LIT and Fibonacci for one timeframe."""
-    cs = d["cs"]
-    atr_val = _f(d.get("atr"), _f(price) * 0.005)
-    highs, lows = d.get("highs") or [], d.get("lows") or []
-    sr = detect_key_sr_levels(highs, lows, cs.c, atr_val, price)
-    phase = detect_market_phase(cs, atr_val, highs, lows)
-    lit_long = detect_lit_setup(cs, atr_val, "LONG")
-    lit_short = detect_lit_setup(cs, atr_val, "SHORT")
-    fib = compute_fib_levels(highs, lows, cs, atr_val, price)
-    return {"tf": tf_name, "sr": sr, "phase": phase,
-            "lit_long": lit_long, "lit_short": lit_short, "fib": fib}
+# ============================================================
+# COMPLETE STRUCTURAL ANALYSIS
+# ============================================================
+
+def analyze_pro_structure(
+    data: Any,
+) -> Dict[str, Any]:
+    """
+    Run the structural modules on one timeframe.
+
+    `data` may be:
+        - one timeframe dictionary
+        - a dictionary containing multiple timeframe dictionaries
+
+    This function intentionally does not generate a trade entry.
+    """
+
+    # Single timeframe input.
+    if isinstance(data, dict) and "cs" in data:
+        timeframes = {
+            _tf_name(data): data,
+        }
+    elif isinstance(data, dict):
+        timeframes = {
+            str(k): v
+            for k, v in data.items()
+            if isinstance(v, dict) and "cs" in v
+        }
+    else:
+        timeframes = {}
+
+    results = {}
+
+    for tf, d in timeframes.items():
+        try:
+            sr = detect_key_sr_levels(d)
+        except Exception as exc:
+            sr = {
+                "tf": tf,
+                "supports": [],
+                "resistances": [],
+                "error": str(exc),
+            }
+
+        try:
+            phase = detect_market_phase(d)
+        except Exception as exc:
+            phase = {
+                "phase": "unknown",
+                "label": "نامشخص",
+                "confidence": 0,
+                "reason": str(exc),
+            }
+
+        try:
+            lit_long = detect_lit_setup(d, "LONG")
+        except Exception:
+            lit_long = None
+
+        try:
+            lit_short = detect_lit_setup(d, "SHORT")
+        except Exception:
+            lit_short = None
+
+        try:
+            fib = compute_fib_levels(d)
+        except Exception as exc:
+            fib = {
+                "tf": tf,
+                "direction": "unknown",
+                "levels": {},
+                "error": str(exc),
+            }
+
+        results[tf] = {
+            "tf": tf,
+            "sr": sr,
+            "phase": phase,
+            "lit_long": lit_long,
+            "lit_short": lit_short,
+            "fib": fib,
+        }
+
+    # Preserve convenient direct keys for single-timeframe use.
+    if len(results) == 1:
+        only = next(iter(results.values()))
+        return {
+            "tf": only["tf"],
+            "sr": only["sr"],
+            "phase": only["phase"],
+            "lit_long": only["lit_long"],
+            "lit_short": only["lit_short"],
+            "fib": only["fib"],
+            "timeframes": results,
+        }
+
+    return {
+        "timeframes": results,
+    }
+
+
+# ============================================================
+# PUBLIC ALIASES
+# ============================================================
+
+def analyze_structure(d: Any) -> Dict[str, Any]:
+    """Backward-compatible alias."""
+    return analyze_pro_structure(d)
+
+
+def get_market_phase(d: Any) -> Dict[str, Any]:
+    """Backward-compatible alias."""
+    return detect_market_phase(d)
