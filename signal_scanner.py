@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-signal_scanner.py (v11.1 - LIT + MSS + Fib OTE disciplined trader)
+signal_scanner.py (v11.2 - LIT + MSS + Fib OTE disciplined trader)
 ------------------------------------------------------------------
 Analysis-only crypto futures signal scanner (NO order execution).
 Combines multi-timeframe structure (5m/15m/1H/4H), LIT (Inducement + Sweep),
@@ -138,7 +138,7 @@ def http_json(
     if params:
         url = url + "?" + urllib.parse.urlencode(params)
     data = None
-    headers = {"User-Agent": "signal-scanner-lit-ote/11.1", "Accept": "application/json"}
+    headers = {"User-Agent": "signal-scanner-lit-ote/11.2", "Accept": "application/json"}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
@@ -666,7 +666,6 @@ def _fib_sniper_entry(
         if lg:
             legs.append(lg)
 
-    # Prioritize OTE golden pocket (0.618 - 0.705)
     ratios = [
         ("Fib 0.618 (OTE)", 0.618),
         ("Fib 0.705 (OTE)", 0.705),
@@ -1226,7 +1225,7 @@ def _build_analysis_lines(
         mode = "بدون مخالفت ساختار بالاتر"
 
     trig_parts: List[str] = []
-    if lit_obj:
+    if lit_obj and _finite(lit_obj.get("inducement_level")):
         trig_parts.append("LIT (طعمه %s و بازگشت)" % fmt_price(float(lit_obj["inducement_level"])))
     if sweep_obj:
         trig_parts.append("سوئیپ %s در %s" % (sweep_obj["pool_type"], sweep_obj["tf"]))
@@ -1238,8 +1237,8 @@ def _build_analysis_lines(
     res_list = intel.get("resistances") or []
     sr_txt = ""
     if sup_list or res_list:
-        s_str = fmt_price(sup_list[0]["price"]) if sup_list else "-"
-        r_str = fmt_price(res_list[0]["price"]) if res_list else "-"
+        s_str = fmt_price(sup_list[0]["price"]) if sup_list and _finite(sup_list[0].get("price")) else "-"
+        r_str = fmt_price(res_list[0]["price"]) if res_list and _finite(res_list[0].get("price")) else "-"
         sr_txt = " | حمایت نزدیک: %s | مقاومت نزدیک: %s" % (s_str, r_str)
 
     diff_pct = (entry - price) / price * 100.0 if price > 0 else 0.0
@@ -1568,50 +1567,85 @@ _PILLAR_FA = {"tech": "تکنیکال", "fund": "بازار", "opp": "فرصت",
 
 
 def coin_analysis_fa(r: Dict[str, Any]) -> List[str]:
-    D = r["D"]
-    price = r["price"]
-    liq = r["liq"]
-    prof = r.get("prof", {})
-    intel = r.get("intel") or _build_chart_intel(D, price)
+    D = r.get("D") or {}
+    price = float(r.get("price") or 0.0)
+    liq = r.get("liq") or {}
+    prof = r.get("prof") or {}
+    intel = r.get("intel") or (_build_chart_intel(D, price) if D else {})
     plan = r.get("plan")
     why = r.get("why") or []
+
+    if not all(tf in D for tf in ("4h", "1h", "15m")):
+        return [
+            "",
+            "<b>%s</b> (%s) | داده تایم‌فریم‌ها ناقص است"
+            % (html.escape(str(r.get("symbol", "?"))), fmt_price(price)),
+        ]
+
     bias, strength, _ = _overview_bias(D, price)
     pd_ = premium_discount(D, price)
     pd_txt = "%s %.0f%%" % (pd_["zone"], pd_["pos"]) if pd_ else "نامشخص"
     trend = "4H %s / 1H %s / 15m %s" % (
-        TREND_FA[D["4h"]["trend"]], TREND_FA[D["1h"]["trend"]], TREND_FA[D["15m"]["trend"]])
+        TREND_FA.get(D["4h"]["trend"], D["4h"]["trend"]),
+        TREND_FA.get(D["1h"]["trend"], D["1h"]["trend"]),
+        TREND_FA.get(D["15m"]["trend"], D["15m"]["trend"]),
+    )
 
     side = "LONG" if bias == "لانگ" else "SHORT" if bias == "شورت" else None
     sw = None
-    if side:
-        pen = prof.get("sweep_pen_atr", 0.05)
+    if side and "5m" in D:
+        pen = float(prof.get("sweep_pen_atr", 0.05) or 0.05)
         sw = detect_sweep(D["15m"], side, 24, pen) or detect_sweep(D["5m"], side, 24, pen)
 
     bsl, ssl = liq.get("bsl"), liq.get("ssl")
-    bsl_txt = (fmt_price(bsl) + ("(EQH)" if liq["eqh"] else "")) if bsl else "-"
-    ssl_txt = (fmt_price(ssl) + ("(EQL)" if liq["eql"] else "")) if ssl else "-"
+    eqh = bool(liq.get("eqh"))
+    eql = bool(liq.get("eql"))
+    bsl_txt = (fmt_price(float(bsl)) + ("(EQH)" if eqh else "")) if _finite(bsl) else "-"
+    ssl_txt = (fmt_price(float(ssl)) + ("(EQL)" if eql else "")) if _finite(ssl) else "-"
 
     sup_list = intel.get("supports") or []
     res_list = intel.get("resistances") or []
-    sup_txt = fmt_price(sup_list[0]["price"]) if sup_list else "-"
-    res_txt = fmt_price(res_list[0]["price"]) if res_list else "-"
-    ph_txt = intel.get("phase15", {}).get("label") or "-"
-    fib = intel.get("fib1h") or intel.get("fib15")
-    fib_txt = (
-        "فیبو %s @ %s" % (fib["nearest_fib"], fmt_price(float(fib["nearest_fib_price"])))
-        if fib else "-"
-    )
+    sup_txt = fmt_price(float(sup_list[0]["price"])) if sup_list and _finite(sup_list[0].get("price")) else "-"
+    res_txt = fmt_price(float(res_list[0]["price"])) if res_list and _finite(res_list[0].get("price")) else "-"
 
-    if plan and plan["score"] >= MIN_SCORE:
+    phase15 = intel.get("phase15") if isinstance(intel.get("phase15"), dict) else {}
+    ph_txt = str(phase15.get("label") or phase15.get("phase") or "-")
+
+    fib = intel.get("fib1h") if isinstance(intel.get("fib1h"), dict) else (
+        intel.get("fib15") if isinstance(intel.get("fib15"), dict) else None
+    )
+    if fib and fib.get("nearest_fib") and _finite(fib.get("nearest_fib_price")):
+        fib_txt = "فیبو %s @ %s" % (fib["nearest_fib"], fmt_price(float(fib["nearest_fib_price"])))
+    else:
+        fib_txt = "-"
+
+    if plan and float(plan.get("score", 0)) >= MIN_SCORE:
         verdict = "🎯 ستاپ تاییدشده %s | ورود %s | SL %s | TP1 %s | امتیاز %d (جزئیات بالا)" % (
-            plan["side"], fmt_price(plan["entry"]), fmt_price(plan["sl"]), fmt_price(plan["tp1"]), plan["score"])
+            plan["side"],
+            fmt_price(float(plan["entry"])),
+            fmt_price(float(plan["sl"])),
+            fmt_price(float(plan["tp1"])),
+            int(plan["score"]),
+        )
     elif plan:
-        pl = plan["pillars"]
-        weakest = min(_PILLAR_FA, key=lambda k: pl[k])
-        verdict = "👀 ستاپ %s ساخته شد ولی امتیاز %d زیر آستانه %.0f است (ضعیف‌ترین محور: %s %.0f/20)" % (
-            plan["side"], plan["score"], MIN_SCORE, _PILLAR_FA[weakest], pl[weakest])
+        pl = plan.get("pillars") or {}
+        if pl:
+            weakest = min(_PILLAR_FA, key=lambda k: float(pl.get(k, 0.0)))
+            verdict = "👀 ستاپ %s ساخته شد ولی امتیاز %d زیر آستانه %.0f است (ضعیف‌ترین محور: %s %.0f/20)" % (
+                plan.get("side", "-"),
+                int(plan.get("score", 0)),
+                MIN_SCORE,
+                _PILLAR_FA[weakest],
+                float(pl.get(weakest, 0.0)),
+            )
+        else:
+            verdict = "👀 ستاپ %s با امتیاز %d زیر آستانه %.0f است" % (
+                plan.get("side", "-"),
+                int(plan.get("score", 0)),
+                MIN_SCORE,
+            )
     elif why:
-        verdict = "⛔ ستاپ ندارد: %s" % "؛ ".join(why[:2])
+        verdict = "⛔ ستاپ ندارد: %s" % "؛ ".join(str(x) for x in why[:2])
     else:
         verdict = "⛔ ستاپ ندارد"
 
@@ -1621,27 +1655,49 @@ def coin_analysis_fa(r: Dict[str, Any]) -> List[str]:
         scen = "سناریوی شورت: LIT/Sweep روی مقاومت %s یا %s + MSS؛ هدف اول %s" % (res_txt, fib_txt, ssl_txt)
     else:
         scen = "خنثی: پایش حمایت %s و مقاومت %s در فاز %s" % (sup_txt, res_txt, ph_txt)
-    sw_txt = " | Sweep اخیر: %s" % sw["pool_type"] if sw else ""
+
+    sw_txt = " | Sweep اخیر: %s" % sw["pool_type"] if isinstance(sw, dict) and sw.get("pool_type") else ""
+    atr15_pct = float(prof.get("atr15_pct") or 0.0)
 
     return [
         "",
         "<b>%s</b> (%s) | %s (%s) | %s | %s | فاز: %s" % (
-            html.escape(r["symbol"]), fmt_price(price), bias, strength,
-            html.escape(trend), html.escape(pd_txt), html.escape(ph_txt)),
+            html.escape(str(r.get("symbol", "?"))),
+            fmt_price(price),
+            bias,
+            strength,
+            html.escape(trend),
+            html.escape(pd_txt),
+            html.escape(ph_txt),
+        ),
         "• %s" % html.escape(verdict),
         "• نوسان 15m: %.2f%%%s | S:%s / R:%s | %s | BSL %s / SSL %s" % (
-            prof.get("atr15_pct", 0.0), html.escape(sw_txt), sup_txt, res_txt,
-            html.escape(fib_txt), bsl_txt, ssl_txt),
+            atr15_pct,
+            html.escape(sw_txt),
+            sup_txt,
+            res_txt,
+            html.escape(fib_txt),
+            bsl_txt,
+            ssl_txt,
+        ),
         "• %s" % html.escape(scen),
     ]
 
 
-def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]], ctx: Dict[str, Any]) -> str:
+def format_report(
+    results: List[Dict[str, Any]],
+    errors: List[Tuple[str, str]],
+    ctx: Dict[str, Any],
+) -> str:
     lev = max(1.0, min(MAX_LEVERAGE, TARGET_LEVERAGE))
     if ctx.get("ok"):
-        btc_line = "BTC: 4H %s / 1H %s" % (TREND_FA[ctx["btc_4h"]], TREND_FA[ctx["btc_1h"]])
+        btc_line = "BTC: 4H %s / 1H %s" % (
+            TREND_FA.get(ctx["btc_4h"], ctx["btc_4h"]),
+            TREND_FA.get(ctx["btc_1h"], ctx["btc_1h"]),
+        )
     else:
         btc_line = "BTC: نامشخص"
+
     lines = [
         "📊 <b>تحلیل حرفه‌ای سبک LIT + MSS + فیبو OTE (5m/15m/1H/4H)</b> — %s" % local_now(),
         "%s | %s | اهرم %.0fx | ارسال هر %.0f ساعت | آستانه امتیاز %.0f"
@@ -1650,10 +1706,10 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]], 
     setups: List[Tuple[int, float, List[str]]] = []
     for r in results:
         p = r.get("plan")
-        if p and p["score"] >= MIN_SCORE:
+        if p and float(p.get("score", 0)) >= MIN_SCORE:
             block = full_entry_block_fa(r)
             if block:
-                setups.append((p["score"], p["rr1"], block))
+                setups.append((int(p["score"]), float(p.get("rr1") or 0.0), block))
     setups.sort(key=lambda x: (-x[0], -x[1]))
     shown = setups[:MAX_SETUPS_IN_REPORT]
 
@@ -1673,8 +1729,11 @@ def format_report(results: List[Dict[str, Any]], errors: List[Tuple[str, str]], 
     for r in results:
         try:
             lines.extend(coin_analysis_fa(r))
-        except Exception:
-            lines.append("%s: خطا در تحلیل" % html.escape(r["symbol"]))
+        except Exception as e:
+            sym = html.escape(str(r.get("symbol", "?")))
+            err_msg = html.escape("%s: %s" % (type(e).__name__, str(e)[:90]))
+            log.warning("coin_analysis_fa failed for %s: %s", sym, err_msg)
+            lines.append("%s: خطا در تحلیل (%s)" % (sym, err_msg))
 
     for sym, err in errors:
         lines.append("❗ %s: %s" % (html.escape(sym), html.escape(err[:120])))
