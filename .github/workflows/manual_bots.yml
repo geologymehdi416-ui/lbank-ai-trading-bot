@@ -1,9 +1,7 @@
+            mini_bot)
+              cat <<'EOF' > mini_bot_v15.py
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""
-mini_bot.py - Standalone VWAP scanner + journal + Telegram sender.
-Analysis-only (NO order execution).
-"""
 import argparse
 import datetime
 import html
@@ -219,11 +217,13 @@ def main():
                 still.append(p)
         state["open"] = still
 
-        if pos and side in ("LONG", "SHORT"):
+        active_for_sym = next((x for x in state["open"] if x["symbol"] == sym), None)
+        view_pos = active_for_sym or (pos if side in ("LONG", "SHORT") else None)
+        if view_pos:
             lvl = (
-                f"Entry {fmt_px(pos['entry'])} | "
-                f"SL {fmt_px(pos['sl'])} | "
-                f"TP {fmt_px(pos['tp'])}"
+                f"Entry {fmt_px(view_pos['entry'])} | "
+                f"SL {fmt_px(view_pos['sl'])} | "
+                f"TP {fmt_px(view_pos['tp'])}"
             )
         else:
             lvl = "Entry - | SL - | TP -"
@@ -255,3 +255,10 @@ def main():
 
 if __name__ == "__main__":
     main()
+EOF
+              if [ "${{ inputs.send_telegram }}" = "true" ]; then
+                python -u mini_bot_v15.py $DRY_FLAG
+              else
+                python -u mini_bot_v15.py --dry-run
+              fi
+              ;;
