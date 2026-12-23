@@ -1,9 +1,8 @@
-
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
 LBank AI Signal Scanner
-Version: 13.0
+Version: 13.1 (Patched)
 
 Analysis only. No order execution.
 
@@ -24,14 +23,13 @@ import json
 import logging
 import math
 import os
-import re
 import sys
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pro_trader_engine import (
@@ -45,12 +43,21 @@ from pro_trader_engine import (
 # LOGGING
 # ============================================================
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(message)s",
-)
-
 log = logging.getLogger("signal_scanner")
+
+
+def configure_logging(verbose: bool = False) -> None:
+    level = logging.DEBUG if verbose else logging.INFO
+    root = logging.getLogger()
+    if not root.handlers:
+        logging.basicConfig(
+            level=level,
+            format="%(asctime)s | %(levelname)s | %(message)s",
+            datefmt="%Y-%m-%d %H:%M:%S",
+        )
+    root.setLevel(level)
+    log.setLevel(level)
+
 
 # ============================================================
 # CONFIGURATION
@@ -61,7 +68,7 @@ LBANK_BASE = os.getenv(
     "https://api.lbkex.com",
 ).rstrip("/")
 
-DEFAULT_SYMBOLS = (
+DEFAULT_SYMBOLS_LIST = (
     "BTC_USDT,ETH_USDT,SOL_USDT,BNB_USDT,XRP_USDT,"
     "DOGE_USDT,ADA_USDT,AVAX_USDT,LINK_USDT,"
     "DOT_USDT,LTC_USDT,ATOM_USDT,NEAR_USDT,BCH_USDT,"
@@ -125,6 +132,10 @@ NEWS_PAUSE = os.getenv(
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
+REPORT_FILE = os.getenv("REPORT_FILE", "signal_report.txt")
+SCAN_SYMBOLS_ENV = os.getenv("SCAN_SYMBOLS", "")
+MAX_TELEGRAM_LENGTH = 3800
+
 TF_MAP = {
     "5m": ("minute5", 300),
     "15m": ("minute15", 900),
@@ -151,18 +162,11 @@ def finite(value: Any) -> bool:
         return False
 
 
-def clamp(
-    value: float,
-    low: float,
-    high: float,
-) -> float:
+def clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
-def safe_float(
-    value: Any,
-    default: float = 0.0,
-) -> float:
+def safe_float(value: Any, default: float = 0.0) -> float:
     try:
         result = float(value)
         return result if math.isfinite(result) else default
@@ -178,35 +182,33 @@ def normalize_symbol(raw: str) -> str:
         .replace("-", "_")
         .replace("/", "_")
     )
-
     if "_" not in symbol and symbol.endswith("USDT"):
         symbol = symbol[:-4] + "_USDT"
-
     return symbol
 
 
 def fmt_price(value: float) -> str:
     value = safe_float(value)
-
     if value <= 0:
         return "N/A"
-
     if value >= 1000:
         return f"{value:,.2f}"
-
     if value >= 1:
         return f"{value:.5f}".rstrip("0").rstrip(".")
-
     return f"{value:.8f}".rstrip("0").rstrip(".")
 
 
 def local_now() -> str:
     offset = env_float("TZ_OFFSET_HOURS", 3.5)
-    from datetime import timedelta
-
     dt = datetime.now(timezone.utc) + timedelta(hours=offset)
-
     return dt.strftime("%Y-%m-%d %H:%M")
+
+
+def _trend_label(frame: Dict[str, Any]) -> str:
+    raw = frame.get("trend")
+    if isinstance(raw, dict):
+        return str(raw.get("trend", "NEUTRAL")).upper()
+    return str(raw or "NEUTRAL").upper()
 
 
 # ============================================================
@@ -214,12 +216,9 @@ def local_now() -> str:
 # ============================================================
 
 class Candles:
-
     def __init__(
         self,
-        rows: List[
-            Tuple[float, float, float, float, float, float]
-        ],
+        rows: List[Tuple[float, float, float, float, float, float]],
     ):
         self.t = [r[0] for r in rows]
         self.o = [r[1] for r in rows]
@@ -241,14 +240,9 @@ _last_request = 0.0
 
 def throttle() -> None:
     global _last_request
-
-    wait = REQUEST_INTERVAL - (
-        time.monotonic() - _last_request
-    )
-
+    wait = REQUEST_INTERVAL - (time.monotonic() - _last_request)
     if wait > 0:
         time.sleep(wait)
-
     _last_request = time.monotonic()
 
 
@@ -262,49 +256,29 @@ def http_json(
     retries: int = 3,
     timeout: float = 8.0,
 ) -> Any:
-
     if params:
         url += "?" + urllib.parse.urlencode(params)
 
     headers = {
-        "User-Agent": "LBank-AI-Scanner/13.0",
+        "User-Agent": "LBank-AI-Scanner/13.1",
         "Accept": "application/json",
     }
 
     last_error = "unknown"
 
     for attempt in range(1, retries + 1):
-
         throttle()
-
         try:
-            request = urllib.request.Request(
-                url,
-                headers=headers,
-            )
-
-            with urllib.request.urlopen(
-                request,
-                timeout=timeout,
-            ) as response:
-
-                raw = response.read().decode(
-                    "utf-8",
-                    "replace",
-                )
-
+            request = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                raw = response.read().decode("utf-8", "replace")
             return json.loads(raw)
-
         except urllib.error.HTTPError as exc:
-
             last_error = f"HTTP {exc.code}"
-
             if exc.code == 429 or exc.code >= 500:
                 time.sleep(min(attempt * 1.5, 6))
                 continue
-
             raise ScanError(last_error)
-
         except (
             urllib.error.URLError,
             TimeoutError,
@@ -313,30 +287,21 @@ def http_json(
             json.JSONDecodeError,
             ValueError,
         ) as exc:
-
             last_error = str(exc)
             time.sleep(min(attempt * 1.5, 5))
 
-    raise ScanError(
-        f"Request failed: {last_error}"
-    )
+    raise ScanError(f"Request failed: {last_error}")
 
 
 # ============================================================
 # KLINE FETCHER
 # ============================================================
 
-def fetch_klines(
-    symbol: str,
-    tf: str,
-    size: int = 160,
-) -> Candles:
-
+def fetch_klines(symbol: str, tf: str, size: int = 160) -> Candles:
     if tf not in TF_MAP:
         raise ScanError(f"Unsupported timeframe: {tf}")
 
     typ, seconds = TF_MAP[tf]
-
     now = int(time.time())
     start = now - size * seconds
 
@@ -352,84 +317,51 @@ def fetch_klines(
 
     if not isinstance(payload, dict):
         raise ScanError("Invalid kline response")
-
     if str(payload.get("result", "")).lower() != "true":
         raise ScanError("LBank rejected kline request")
 
     raw = payload.get("data")
-
     if not isinstance(raw, list):
         raise ScanError("Kline data missing")
 
-    parsed = {}
+    parsed: Dict[int, Tuple[float, float, float, float, float, float]] = {}
 
     for row in raw:
-
         try:
             ts = int(float(row[0]))
-
             if ts > 10**11:
                 ts //= 1000
-
-            o, h, low, c, volume = map(
-                float,
-                row[1:6],
-            )
-
-        except (
-            TypeError,
-            ValueError,
-            IndexError,
-        ):
+            o, h, low, c, volume = map(float, row[1:6])
+        except (TypeError, ValueError, IndexError):
             continue
 
-        if not all(
-            math.isfinite(x)
-            for x in (o, h, low, c, volume)
-        ):
+        if not all(math.isfinite(x) for x in (o, h, low, c, volume)):
             continue
-
         if min(o, h, low, c) <= 0:
             continue
-
         if volume < 0 or h < max(o, c, low):
             continue
-
         if low > min(o, c, h):
             continue
 
-        parsed[ts] = (
-            ts,
-            o,
-            h,
-            low,
-            c,
-            volume,
-        )
+        parsed[ts] = (ts, o, h, low, c, volume)
 
-    rows = [
-        parsed[key]
-        for key in sorted(parsed)
-    ]
+    rows = [parsed[key] for key in sorted(parsed)]
 
-    # Do not use an unfinished candle.
     if rows and rows[-1][0] + seconds > time.time():
         rows.pop()
 
     if len(rows) < MIN_CANDLES:
-        raise ScanError(
-            f"{symbol} {tf}: only {len(rows)} closed candles"
-        )
+        raise ScanError(f"{symbol} {tf}: only {len(rows)} closed candles")
 
     return Candles(rows)
 
 
 # ============================================================
-# LIVE PRICE
+# LIVE PRICE & ORDER BOOK & PAIRS
 # ============================================================
 
 def fetch_price(symbol: str) -> Optional[float]:
-
     try:
         payload = http_json(
             LBANK_BASE + "/v2/ticker/24hr.do",
@@ -437,62 +369,33 @@ def fetch_price(symbol: str) -> Optional[float]:
             retries=2,
             timeout=6,
         )
-
-        items = (
-            payload.get("data")
-            if isinstance(payload, dict)
-            else None
-        )
-
+        items = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(items, list) or not items:
             return None
-
         ticker = items[0].get("ticker", {})
         price = safe_float(ticker.get("latest"))
-
         return price if price > 0 else None
-
     except Exception as exc:
         log.warning("Price fetch failed %s: %s", symbol, exc)
         return None
 
 
-# ============================================================
-# ORDER BOOK
-# ============================================================
-
-def fetch_book_ratio(
-    symbol: str,
-    price: float,
-) -> Optional[float]:
-
+def fetch_book_ratio(symbol: str, price: float) -> Optional[float]:
     if price <= 0:
         return None
-
     try:
         payload = http_json(
             LBANK_BASE + "/v2/depth.do",
-            {
-                "symbol": symbol.lower(),
-                "size": 60,
-                "merge": 0,
-            },
+            {"symbol": symbol.lower(), "size": 60, "merge": 0},
             retries=2,
             timeout=6,
         )
-
-        data = (
-            payload.get("data")
-            if isinstance(payload, dict)
-            else None
-        )
-
+        data = payload.get("data") if isinstance(payload, dict) else None
         if not isinstance(data, dict):
             return None
 
         lower = price * 0.99
         upper = price * 1.01
-
         bids = data.get("bids", [])
         asks = data.get("asks", [])
 
@@ -501,7 +404,6 @@ def fetch_book_ratio(
             for p, q in bids
             if safe_float(p) >= lower
         )
-
         ask_value = sum(
             safe_float(p) * safe_float(q)
             for p, q in asks
@@ -510,179 +412,108 @@ def fetch_book_ratio(
 
         if bid_value <= 0 or ask_value <= 0:
             return None
-
         return bid_value / ask_value
-
     except Exception as exc:
         log.warning("Order book unavailable: %s", exc)
         return None
 
 
-# ============================================================
-# AVAILABLE SYMBOLS
-# ============================================================
-
-def fetch_pairs() -> Optional[set]:
-
+def fetch_pairs() -> Optional[Set[str]]:
     try:
         payload = http_json(
             LBANK_BASE + "/v2/currencyPairs.do",
             retries=2,
             timeout=6,
         )
-
-        items = (
-            payload.get("data")
-            if isinstance(payload, dict)
-            else payload
-        )
-
+        items = payload.get("data") if isinstance(payload, dict) else payload
         if not isinstance(items, list):
             return None
-
         pairs = {
             str(item).lower()
             for item in items
             if isinstance(item, str)
         }
-
         return pairs if "btc_usdt" in pairs else None
-
     except Exception as exc:
         log.warning("Pair list unavailable: %s", exc)
         return None
+
 
 # ============================================================
 # ATR / VOLATILITY
 # ============================================================
 
-def calculate_atr(
-    candles: Candles,
-    period: int = 14,
-) -> float:
-
+def calculate_atr(candles: Candles, period: int = 14) -> float:
     n = len(candles)
-
     if n < period + 2:
         return 0.0
 
     tr_values = []
-
     for i in range(1, n):
-
-        high = candles.h[i]
-        low = candles.l[i]
-        previous_close = candles.c[i - 1]
-
-        tr = max(
-            high - low,
-            abs(high - previous_close),
-            abs(low - previous_close),
-        )
-
+        high, low, prev_c = candles.h[i], candles.l[i], candles.c[i - 1]
+        tr = max(high - low, abs(high - prev_c), abs(low - prev_c))
         if math.isfinite(tr) and tr > 0:
             tr_values.append(tr)
 
     if len(tr_values) < period:
         return 0.0
 
-    # Wilder-style smoothing.
     atr = sum(tr_values[:period]) / period
-
     for value in tr_values[period:]:
-        atr = (
-            atr * (period - 1) + value
-        ) / period
-
+        atr = (atr * (period - 1) + value) / period
     return atr
 
 
-def calculate_atr_series(
-    candles: Candles,
-    period: int = 14,
-) -> List[float]:
-
+def calculate_atr_series(candles: Candles, period: int = 14) -> List[float]:
     n = len(candles)
     result = [0.0] * n
-
     if n < period + 2:
         return result
 
-    tr = []
-
-    for i in range(1, n):
-
-        value = max(
-            candles.h[i] - candles.l[i],
-            abs(candles.h[i] - candles.c[i - 1]),
-            abs(candles.l[i] - candles.c[i - 1]),
+    tr = [
+        max(
+            0.0,
+            max(
+                candles.h[i] - candles.l[i],
+                abs(candles.h[i] - candles.c[i - 1]),
+                abs(candles.l[i] - candles.c[i - 1]),
+            ),
         )
-
-        tr.append(max(0.0, value))
+        for i in range(1, n)
+    ]
 
     if len(tr) < period:
         return result
 
     current = sum(tr[:period]) / period
     result[period] = current
-
     for i in range(period, len(tr)):
-        current = (
-            current * (period - 1) + tr[i]
-        ) / period
-
+        current = (current * (period - 1) + tr[i]) / period
         result[i + 1] = current
-
     return result
 
 
-def coin_volatility_profile(
-    symbol: str,
-    d: Any,
-) -> Dict[str, float]:
-
+def coin_volatility_profile(symbol: str, d: Any) -> Dict[str, float]:
     cs = d["cs"] if isinstance(d, dict) else d.cs
-
-    atr = (
-        safe_float(d.get("atr"))
-        if isinstance(d, dict)
-        else 0.0
-    )
-
+    atr = safe_float(d.get("atr")) if isinstance(d, dict) else 0.0
     if atr <= 0:
         atr = calculate_atr(cs)
 
     price = cs.c[-1] if len(cs) else 0.0
-
-    atr_pct = (
-        atr / price * 100
-        if price > 0
-        else 0.0
-    )
+    atr_pct = (atr / price * 100) if price > 0 else 0.0
 
     if atr_pct >= 2.0:
-        category = "high"
-        sweep_pen_atr = 0.08
-        sl_buf_atr = 0.45
-        displacement_atr = 0.85
-
+        category, sweep_pen_atr, sl_buf_atr, disp_atr = "high", 0.08, 0.45, 0.85
     elif atr_pct >= 0.8:
-        category = "medium"
-        sweep_pen_atr = 0.06
-        sl_buf_atr = 0.38
-        displacement_atr = 0.75
-
+        category, sweep_pen_atr, sl_buf_atr, disp_atr = "medium", 0.06, 0.38, 0.75
     else:
-        category = "low"
-        sweep_pen_atr = 0.05
-        sl_buf_atr = 0.30
-        displacement_atr = 0.65
+        category, sweep_pen_atr, sl_buf_atr, disp_atr = "low", 0.05, 0.30, 0.65
 
     return {
         "atr_pct": atr_pct,
         "sweep_pen_atr": sweep_pen_atr,
         "sl_buf_atr": sl_buf_atr,
-        "displacement_atr": displacement_atr,
+        "displacement_atr": disp_atr,
         "category": category,
     }
 
@@ -691,72 +522,36 @@ def coin_volatility_profile(
 # TREND / MARKET STRUCTURE
 # ============================================================
 
-def ema(
-    values: List[float],
-    period: int,
-) -> List[float]:
-
+def ema(values: List[float], period: int) -> List[float]:
     if not values or period <= 0:
         return []
-
     alpha = 2.0 / (period + 1.0)
-
     result = [float(values[0])]
-
     for value in values[1:]:
-        result.append(
-            alpha * float(value)
-            + (1.0 - alpha) * result[-1]
-        )
-
+        result.append(alpha * float(value) + (1.0 - alpha) * result[-1])
     return result
 
 
-def detect_trend(
-    candles: Candles,
-) -> Dict[str, Any]:
-
+def detect_trend(candles: Candles) -> Dict[str, Any]:
     closes = candles.c
-
     if len(closes) < 50:
-        return {
-            "trend": "unknown",
-            "strength": 0.0,
-        }
+        return {"trend": "unknown", "strength": 0.0}
 
     fast = ema(closes, 20)
     slow = ema(closes, 50)
-
     price = closes[-1]
 
     if fast[-1] > slow[-1] and price > fast[-1]:
         direction = "bullish"
-
     elif fast[-1] < slow[-1] and price < fast[-1]:
         direction = "bearish"
-
     else:
         direction = "neutral"
 
-    denominator = max(abs(price), 1e-12)
-
-    separation = (
-        abs(fast[-1] - slow[-1])
-        / denominator
-        * 100
-    )
-
-    slope = (
-        (fast[-1] - fast[-6])
-        / denominator
-        * 100
-    )
-
-    strength = clamp(
-        separation * 20 + abs(slope) * 10,
-        0,
-        100,
-    )
+    denom = max(abs(price), 1e-12)
+    separation = abs(fast[-1] - slow[-1]) / denom * 100
+    slope = (fast[-1] - fast[-6]) / denom * 100
+    strength = clamp(separation * 20 + abs(slope) * 10, 0, 100)
 
     return {
         "trend": direction,
@@ -767,92 +562,45 @@ def detect_trend(
     }
 
 
-def detect_swings(
-    candles: Candles,
-    left: int = 3,
-    right: int = 3,
-) -> List[Dict[str, Any]]:
-
-    highs = candles.h
-    lows = candles.l
-
+def detect_swings(candles: Candles, left: int = 3, right: int = 3) -> List[Dict[str, Any]]:
+    highs, lows = candles.h, candles.l
     n = min(len(highs), len(lows))
-
     if n < left + right + 3:
         return []
 
     result = []
-
     for i in range(left, n - right):
-
-        high = highs[i]
-        low = lows[i]
-
-        is_high = (
-            all(high >= x for x in highs[i-left:i])
-            and all(high > x for x in highs[i+1:i+right+1])
-        )
-
-        is_low = (
-            all(low <= x for x in lows[i-left:i])
-            and all(low < x for x in lows[i+1:i+right+1])
-        )
-
-        if is_high:
-            result.append({
-                "index": i,
-                "price": high,
-                "type": "high",
-            })
-
-        if is_low:
-            result.append({
-                "index": i,
-                "price": low,
-                "type": "low",
-            })
+        high, low = highs[i], lows[i]
+        if all(high >= x for x in highs[i - left : i]) and all(
+            high > x for x in highs[i + 1 : i + right + 1]
+        ):
+            result.append({"index": i, "price": high, "type": "high"})
+        if all(low <= x for x in lows[i - left : i]) and all(
+            low < x for x in lows[i + 1 : i + right + 1]
+        ):
+            result.append({"index": i, "price": low, "type": "low"})
 
     result.sort(key=lambda x: x["index"])
-
     return result
 
 
-def detect_structure(
-    candles: Candles,
-) -> Dict[str, Any]:
-
+def detect_structure(candles: Candles) -> Dict[str, Any]:
     swings = detect_swings(candles)
-
-    highs = [
-        x for x in swings
-        if x["type"] == "high"
-    ]
-
-    lows = [
-        x for x in swings
-        if x["type"] == "low"
-    ]
+    highs = [x for x in swings if x["type"] == "high"]
+    lows = [x for x in swings if x["type"] == "low"]
 
     if len(highs) < 2 or len(lows) < 2:
-        return {
-            "structure": "unknown",
-            "bullish": False,
-            "bearish": False,
-            "swings": swings,
-        }
+        return {"structure": "unknown", "bullish": False, "bearish": False, "swings": swings}
 
-    higher_high = highs[-1]["price"] > highs[-2]["price"]
-    higher_low = lows[-1]["price"] > lows[-2]["price"]
+    hh = highs[-1]["price"] > highs[-2]["price"]
+    hl = lows[-1]["price"] > lows[-2]["price"]
+    lh = highs[-1]["price"] < highs[-2]["price"]
+    ll = lows[-1]["price"] < lows[-2]["price"]
 
-    lower_high = highs[-1]["price"] < highs[-2]["price"]
-    lower_low = lows[-1]["price"] < lows[-2]["price"]
-
-    if higher_high and higher_low:
+    if hh and hl:
         structure = "bullish"
-
-    elif lower_high and lower_low:
+    elif lh and ll:
         structure = "bearish"
-
     else:
         structure = "mixed"
 
@@ -866,122 +614,22 @@ def detect_structure(
     }
 
 
-# ============================================================
-# TIMEFRAME BUILDER
-# ============================================================
-
-def build_tf(
-    candles: Candles,
-    name: str,
-) -> Dict[str, Any]:
-
-    atr = calculate_atr(candles)
-
-    trend = detect_trend(candles)
-    structure = detect_structure(candles)
-
+def build_tf(candles: Candles, name: str) -> Dict[str, Any]:
     return {
         "name": name,
         "cs": candles,
         "close": candles.c[-1] if len(candles) else 0.0,
-        "atr": atr,
+        "atr": calculate_atr(candles),
         "atr_list": calculate_atr_series(candles),
         "highs": candles.h,
         "lows": candles.l,
-        "struct": structure,
-        "trend": trend,
+        "struct": detect_structure(candles),
+        "trend": detect_trend(candles),
     }
 
 
 # ============================================================
-# LIQUIDITY POOLS
-# ============================================================
-
-def ict_liquidity_pools(
-    d: Dict[str, Any],
-    lookback: int = 60,
-) -> Dict[str, List[Dict[str, Any]]]:
-
-    candles = d["cs"]
-    swings = detect_swings(candles)
-
-    n = len(candles)
-
-    swings = [
-        x for x in swings
-        if x["index"] >= max(0, n - lookback)
-    ]
-
-    highs = [
-        x for x in swings
-        if x["type"] == "high"
-    ]
-
-    lows = [
-        x for x in swings
-        if x["type"] == "low"
-    ]
-
-    def cluster(items, kind):
-
-        groups = []
-
-        tolerance = max(
-            d["atr"] * 0.18,
-            d["close"] * 0.0005,
-        )
-
-        for point in sorted(
-            items,
-            key=lambda x: x["price"],
-        ):
-
-            found = None
-
-            for group in groups:
-                center = sum(
-                    x["price"] for x in group
-                ) / len(group)
-
-                if abs(point["price"] - center) <= tolerance:
-                    found = group
-                    break
-
-            if found is None:
-                groups.append([point])
-            else:
-                found.append(point)
-
-        output = []
-
-        for group in groups:
-
-            if len(group) < 2:
-                continue
-
-            price = sum(
-                x["price"] for x in group
-            ) / len(group)
-
-            output.append({
-                "price": price,
-                "kind": kind,
-                "touches": len(group),
-                "last_index": max(
-                    x["index"] for x in group
-                ),
-            })
-
-        return output
-
-    return {
-        "buy_side": cluster(highs, "buy_side"),
-        "sell_side": cluster(lows, "sell_side"),
-    }
-
-
-# ============================================================
-# LIQUIDITY SWEEP
+# LIQUIDITY, SWEEP & PREMIUM/DISCOUNT
 # ============================================================
 
 def detect_sweep(
@@ -990,123 +638,54 @@ def detect_sweep(
     lookback: int = 8,
     pen_atr: float = 0.05,
 ) -> Optional[Dict[str, Any]]:
-
     side = str(side).upper()
-
     if side not in ("LONG", "SHORT"):
         return None
 
     candles = d["cs"]
     n = len(candles)
-
-    if n < 20:
-        return None
-
     atr = safe_float(d.get("atr"))
-
-    if atr <= 0:
+    if n < 20 or atr <= 0:
         return None
 
     swings = detect_swings(candles)
-
-    if side == "LONG":
-        pivots = [
-            x for x in swings
-            if x["type"] == "low"
-        ]
-    else:
-        pivots = [
-            x for x in swings
-            if x["type"] == "high"
-        ]
-
+    pivots = [x for x in swings if x["type"] == ("low" if side == "LONG" else "high")]
     if not pivots:
         return None
 
     min_index = max(0, n - lookback - 10)
-
-    pivots = [
-        x for x in pivots
-        if min_index <= x["index"] < n - 2
-    ]
-
+    pivots = [x for x in pivots if min_index <= x["index"] < n - 2]
     if not pivots:
         return None
 
-    # Latest confirmed swing first.
-    pivots.sort(
-        key=lambda x: x["index"],
-        reverse=True,
-    )
+    pivots.sort(key=lambda x: x["index"], reverse=True)
+    penetration = max(0.0, pen_atr) * atr
 
-    penetration = max(
-        0.0,
-        pen_atr,
-    ) * atr
-
-    # Search recent closed candles.
     for pivot in pivots:
-
         level = pivot["price"]
-
-        start = max(
-            pivot["index"] + 1,
-            n - lookback - 2,
-        )
+        start = max(pivot["index"] + 1, n - lookback - 2)
 
         for i in range(n - 2, start - 1, -1):
-
             if side == "LONG":
-
-                swept = (
-                    candles.l[i]
-                    < level - penetration
-                )
-
-                reclaimed = (
-                    candles.c[i] > level
-                )
-
+                swept = candles.l[i] < level - penetration
+                reclaimed = candles.c[i] > level
                 extreme = candles.l[i]
-
             else:
-
-                swept = (
-                    candles.h[i]
-                    > level + penetration
-                )
-
-                reclaimed = (
-                    candles.c[i] < level
-                )
-
+                swept = candles.h[i] > level + penetration
+                reclaimed = candles.c[i] < level
                 extreme = candles.h[i]
 
             if not (swept and reclaimed):
                 continue
 
-            # A later candle must hold the reclaim.
             hold_index = None
-
             for j in range(i + 1, n):
-
-                if side == "LONG":
-
-                    if (
-                        candles.c[j] > level
-                        and candles.l[j] > extreme
-                    ):
-                        hold_index = j
-                        break
-
-                else:
-
-                    if (
-                        candles.c[j] < level
-                        and candles.h[j] < extreme
-                    ):
-                        hold_index = j
-                        break
+                if side == "LONG" and candles.c[j] > level and candles.l[j] > extreme:
+                    hold_index = j
+                    break
+                if side == "SHORT" and candles.c[j] < level and candles.h[j] < extreme:
+                    hold_index = j
+                    break
 
             if hold_index is None:
                 continue
@@ -1121,50 +700,24 @@ def detect_sweep(
                 "extreme": extreme,
                 "age": n - 1 - i,
                 "atr": atr,
-                "pool_type": (
-                    "sell_side"
-                    if side == "LONG"
-                    else "buy_side"
-                ),
+                "pool_type": "sell_side" if side == "LONG" else "buy_side",
             }
-
     return None
 
 
-# ============================================================
-# PREMIUM / DISCOUNT
-# ============================================================
-
-def premium_discount(
-    d: Dict[str, Any],
-) -> Dict[str, Any]:
-
+def premium_discount(d: Dict[str, Any]) -> Dict[str, Any]:
     candles = d["cs"]
-
     if len(candles) < 20:
-        return {
-            "zone": "unknown",
-            "equilibrium": None,
-            "range_high": None,
-            "range_low": None,
-        }
+        return {"zone": "unknown", "equilibrium": None, "range_high": None, "range_low": None}
 
     window = min(60, len(candles))
-
     high = max(candles.h[-window:])
     low = min(candles.l[-window:])
-
     if high <= low:
-        return {
-            "zone": "unknown",
-            "equilibrium": None,
-            "range_high": high,
-            "range_low": low,
-        }
+        return {"zone": "unknown", "equilibrium": None, "range_high": high, "range_low": low}
 
-    equilibrium = (high + low) / 2
+    equilibrium = (high + low) / 2.0
     current = candles.c[-1]
-
     if current < equilibrium:
         zone = "discount"
     elif current > equilibrium:
@@ -1180,16 +733,15 @@ def premium_discount(
         "current_price": current,
     }
 
+
 # ============================================================
-# PART 3/5 — MSS, Fair Value Gaps (FVG) و Order Blocks
+# MSS, FVG & ORDER BLOCKS
 # ============================================================
 
-def _candle_arrays(d: Dict[str, Any]):
-    """استخراج آرایه‌های OHLC از دیکشنری تایم‌فریم."""
+def _candle_arrays(d: Dict[str, Any]) -> Optional[Dict[str, List[float]]]:
     cs = d.get("cs") if isinstance(d, dict) else None
     if cs is None:
         return None
-
     try:
         return {
             "o": list(cs.o),
@@ -1207,13 +759,6 @@ def detect_displacement_mss(
     side: str,
     sweep: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """
-    تشخیص شکست ساختار همراه با کندل قدرتمند (MSS + Displacement).
-
-    نکته مهم:
-    - اگر sweep داده شود، باید متعلق به همین تایم‌فریم باشد.
-    - کندل MSS باید بعد از کندل sweep تشکیل شده باشد.
-    """
     side = str(side).upper()
     if side not in ("LONG", "SHORT"):
         return None
@@ -1225,20 +770,16 @@ def detect_displacement_mss(
     o, h, l, c = arrays["o"], arrays["h"], arrays["l"], arrays["c"]
     n = len(c)
     atr = safe_float(d.get("atr"), 0.0)
-
     if n < 20 or atr <= 0:
         return None
 
     tf = str(d.get("name", ""))
-
     if sweep is not None:
         if str(sweep.get("tf", "")) != tf:
             return None
-
         sweep_idx = int(sweep.get("idx", -1))
         if sweep_idx < 0 or sweep_idx >= n - 1:
             return None
-
         start_idx = sweep_idx + 1
     else:
         sweep_idx = None
@@ -1249,35 +790,23 @@ def detect_displacement_mss(
     for i in range(start_idx, end_idx + 1):
         body = abs(c[i] - o[i])
         body_atr = body / atr if atr else 0.0
-
         if body_atr < MSS_MIN_BODY:
             continue
 
-        # ساختار محلی پیش از کندل شکست؛ خود کندل جاری وارد محاسبه نمی‌شود.
         lookback_start = max(0, i - 12)
         prior_high = max(h[lookback_start:i]) if i > lookback_start else h[i]
         prior_low = min(l[lookback_start:i]) if i > lookback_start else l[i]
 
         if side == "LONG":
-            directional = c[i] > o[i]
-            broken = c[i] > prior_high
-            level = prior_high
+            directional, broken, level = c[i] > o[i], c[i] > prior_high, prior_high
         else:
-            directional = c[i] < o[i]
-            broken = c[i] < prior_low
-            level = prior_low
+            directional, broken, level = c[i] < o[i], c[i] < prior_low, prior_low
 
         if not (directional and broken):
             continue
 
-        # کندل باید با قدرت در سمت شکست بسته شده باشد.
         candle_range = max(h[i] - l[i], 1e-12)
-        close_position = (
-            (c[i] - l[i]) / candle_range
-            if side == "LONG"
-            else (h[i] - c[i]) / candle_range
-        )
-
+        close_position = (c[i] - l[i]) / candle_range if side == "LONG" else (h[i] - c[i]) / candle_range
         if close_position < 0.65:
             continue
 
@@ -1292,7 +821,6 @@ def detect_displacement_mss(
             "sweep_idx": sweep_idx,
             "close_position": float(close_position),
         }
-
     return None
 
 
@@ -1301,15 +829,6 @@ def find_fvgs(
     side: Optional[str] = None,
     after_idx: int = 0,
 ) -> List[Dict[str, Any]]:
-    """
-    پیدا کردن FVG سه‌کندلی که هنوز کاملاً پر نشده باشد.
-
-    LONG:
-        low کندل سوم > high کندل اول
-
-    SHORT:
-        high کندل سوم < low کندل اول
-    """
     arrays = _candle_arrays(d)
     if not arrays:
         return []
@@ -1317,32 +836,19 @@ def find_fvgs(
     h, l = arrays["h"], arrays["l"]
     n = len(h)
     tf = str(d.get("name", ""))
-
     side_filter = str(side).upper() if side else None
     if side_filter not in (None, "LONG", "SHORT"):
         return []
 
     start = max(2, int(after_idx) if after_idx is not None else 2)
     start = max(start, n - FVG_MAX_AGE - 1)
-
     zones = []
 
     for i in range(start, n):
         first = i - 2
-
-        # FVG صعودی
         if side_filter in (None, "LONG") and l[i] > h[first]:
-            zone_low = float(h[first])
-            zone_high = float(l[i])
-
-            if zone_high <= zone_low:
-                continue
-
-            # بررسی پر شدن کامل ناحیه در کندل‌های بعدی
-            later_lows = l[i + 1:n]
-            filled = any(x <= zone_low for x in later_lows)
-
-            if not filled:
+            zone_low, zone_high = float(h[first]), float(l[i])
+            if zone_high > zone_low and not any(x <= zone_low for x in l[i + 1 : n]):
                 zones.append({
                     "kind": "FVG",
                     "direction": "LONG",
@@ -1354,19 +860,9 @@ def find_fvgs(
                     "age": n - 1 - i,
                     "filled": False,
                 })
-
-        # FVG نزولی
         if side_filter in (None, "SHORT") and h[i] < l[first]:
-            zone_low = float(h[i])
-            zone_high = float(l[first])
-
-            if zone_high <= zone_low:
-                continue
-
-            later_highs = h[i + 1:n]
-            filled = any(x >= zone_high for x in later_highs)
-
-            if not filled:
+            zone_low, zone_high = float(h[i]), float(l[first])
+            if zone_high > zone_low and not any(x >= zone_high for x in h[i + 1 : n]):
                 zones.append({
                     "kind": "FVG",
                     "direction": "SHORT",
@@ -1389,16 +885,6 @@ def find_obs(
     after_idx: Optional[int] = None,
     lookback: int = 8,
 ) -> List[Dict[str, Any]]:
-    """
-    شناسایی Order Block ساده:
-    آخرین کندل مخالف پیش از حرکت جهت‌دار.
-
-    LONG: آخرین کندل نزولی قبل از حرکت صعودی.
-    SHORT: آخرین کندل صعودی قبل از حرکت نزولی.
-
-    این تابع OB را به‌عنوان ناحیه احتمالی عرضه/تقاضا برمی‌گرداند؛
-    به‌تنهایی تضمین‌کننده اعتبار ستاپ نیست.
-    """
     side = str(side).upper()
     if side not in ("LONG", "SHORT"):
         return []
@@ -1409,44 +895,28 @@ def find_obs(
 
     o, h, l, c = arrays["o"], arrays["h"], arrays["l"], arrays["c"]
     n = len(c)
-
     if n < 5:
         return []
 
-    end_idx = (
-        min(int(after_idx), n - 1)
-        if after_idx is not None
-        else n - 1
-    )
-
+    end_idx = min(int(after_idx), n - 1) if after_idx is not None else n - 1
     start_idx = max(0, end_idx - max(1, int(lookback)))
     zones = []
 
     for i in range(end_idx - 1, start_idx - 1, -1):
-        bearish = c[i] < o[i]
-        bullish = c[i] > o[i]
-
-        if side == "LONG" and not bearish:
+        if side == "LONG" and not (c[i] < o[i]):
             continue
-        if side == "SHORT" and not bullish:
+        if side == "SHORT" and not (c[i] > o[i]):
             continue
 
-        # محدوده کامل کندل OB
-        zone_low = float(l[i])
-        zone_high = float(h[i])
-
+        zone_low, zone_high = float(l[i]), float(h[i])
         if zone_high <= zone_low:
             continue
 
-        # بررسی ابطال ناحیه توسط قیمت پس از تشکیل آن
-        later_lows = l[i + 1:n]
-        later_highs = h[i + 1:n]
-
-        if side == "LONG":
-            invalidated = any(x < zone_low for x in later_lows)
-        else:
-            invalidated = any(x > zone_high for x in later_highs)
-
+        invalidated = (
+            any(x < zone_low for x in l[i + 1 : n])
+            if side == "LONG"
+            else any(x > zone_high for x in h[i + 1 : n])
+        )
         if invalidated:
             continue
 
@@ -1461,8 +931,6 @@ def find_obs(
             "age": n - 1 - i,
             "filled": False,
         })
-
-        # نزدیک‌ترین OB معتبر به حرکت اخیر کافی است.
         break
 
     return zones
@@ -1474,45 +942,24 @@ def pick_ict_zone(
     price: Optional[float] = None,
     mss: Optional[Dict[str, Any]] = None,
 ) -> Optional[Dict[str, Any]]:
-    """
-    انتخاب ناحیه ورود از FVG یا OB در همان تایم‌فریم.
-
-    اگر MSS داده شود، فقط نواحی تشکیل‌شده در یا بعد از کندل MSS
-    بررسی می‌شوند. قیمت جاری برای اولویت‌بندی فاصله استفاده می‌شود.
-    """
     side = str(side).upper()
     if side not in ("LONG", "SHORT"):
         return None
 
     tf = str(d.get("name", ""))
-
     after_idx = 0
     if mss is not None:
         if str(mss.get("tf", "")) != tf:
             return None
         after_idx = int(mss.get("idx", 0))
 
-    candidates = []
-    candidates.extend(find_fvgs(d, side=side, after_idx=after_idx))
-
-    # OB باید پیش از کندل MSS باشد؛ در صورت وجود MSS آن را جست‌وجو می‌کنیم.
+    candidates = list(find_fvgs(d, side=side, after_idx=after_idx))
     if mss is not None:
-        obs = find_obs(
-            d,
-            side,
-            after_idx=int(mss.get("idx", 0)),
-            lookback=10,
-        )
-        candidates.extend(obs)
-
+        candidates.extend(find_obs(d, side, after_idx=int(mss.get("idx", 0)), lookback=10))
     if not candidates:
         return None
 
-    current_price = safe_float(
-        price,
-        safe_float(d.get("close"), 0.0),
-    )
-
+    current_price = safe_float(price, safe_float(d.get("close"), 0.0))
     for zone in candidates:
         midpoint = safe_float(zone.get("mid"), 0.0)
         zone["distance_pct"] = (
@@ -1520,12 +967,9 @@ def pick_ict_zone(
             if current_price > 0
             else 999.0
         )
-
-        # ناحیه‌ای که در سمت منطقی قیمت قرار دارد اولویت می‌گیرد.
-        if side == "LONG":
-            zone["directional"] = zone["mid"] <= current_price
-        else:
-            zone["directional"] = zone["mid"] >= current_price
+        zone["directional"] = (
+            zone["mid"] <= current_price if side == "LONG" else zone["mid"] >= current_price
+        )
 
     candidates.sort(
         key=lambda z: (
@@ -1534,13 +978,13 @@ def pick_ict_zone(
             z.get("age", 999),
         )
     )
-
     selected = candidates[0]
     selected["selection_tf"] = tf
     return selected
 
+
 # ============================================================
-# PART 4/5 — Multi-Timeframe Analysis, Scoring & Risk Management
+# RISK, SCORING & ANALYSIS
 # ============================================================
 
 def _percent_change(a: float, b: float) -> float:
@@ -1550,11 +994,9 @@ def _percent_change(a: float, b: float) -> float:
 
 
 def _round_price(value: float) -> float:
-    """گرد کردن قیمت با توجه به اندازه عدد."""
     value = safe_float(value, 0.0)
     if value <= 0:
         return 0.0
-
     if value >= 1000:
         return round(value, 2)
     if value >= 1:
@@ -1564,26 +1006,6 @@ def _round_price(value: float) -> float:
     return round(value, 8)
 
 
-def _zone_distance_pct(price: float, zone: Dict[str, Any]) -> float:
-    if price <= 0:
-        return 999.0
-
-    low = safe_float(zone.get("low"), 0.0)
-    high = safe_float(zone.get("high"), 0.0)
-
-    if low <= price <= high:
-        return 0.0
-
-    nearest = low if price < low else high
-    return abs(price - nearest) / price * 100.0
-
-
-def _price_inside_zone(price: float, zone: Dict[str, Any]) -> bool:
-    low = safe_float(zone.get("low"), 0.0)
-    high = safe_float(zone.get("high"), 0.0)
-    return low > 0 and high >= low and low <= price <= high
-
-
 def structural_stop(
     side: str,
     entry: float,
@@ -1591,10 +1013,6 @@ def structural_stop(
     sweep: Optional[Dict[str, Any]] = None,
     atr: float = 0.0,
 ) -> float:
-    """
-    حد ضرر را پشت ناحیه ورود یا اکستریم sweep قرار می‌دهد.
-    بافر ATR برای جلوگیری از قرارگیری بیش از حد نزدیک استفاده می‌شود.
-    """
     side = str(side).upper()
     if entry <= 0:
         return 0.0
@@ -1605,17 +1023,13 @@ def structural_stop(
 
     if side == "LONG":
         candidates = [zone_low - buffer]
-        if sweep:
-            extreme = safe_float(sweep.get("extreme"), 0.0)
-            if extreme > 0:
-                candidates.append(extreme - buffer)
+        if sweep and safe_float(sweep.get("extreme")) > 0:
+            candidates.append(safe_float(sweep["extreme"]) - buffer)
         stop = min(candidates)
     elif side == "SHORT":
         candidates = [zone_high + buffer]
-        if sweep:
-            extreme = safe_float(sweep.get("extreme"), 0.0)
-            if extreme > 0:
-                candidates.append(extreme + buffer)
+        if sweep and safe_float(sweep.get("extreme")) > 0:
+            candidates.append(safe_float(sweep["extreme"]) + buffer)
         stop = max(candidates)
     else:
         return 0.0
@@ -1630,48 +1044,19 @@ def evaluate_risk(
     capital: float = CAPITAL_USDT,
     risk_pct: float = RISK_PCT,
 ) -> Dict[str, float]:
-    """
-    محاسبه فاصله حد ضرر، ریسک سرمایه و اندازه موقعیت تخمینی.
-
-    این محاسبات صرفاً برای گزارش هستند و هیچ سفارشی ارسال نمی‌کنند.
-    """
     side = str(side).upper()
-
     if entry <= 0 or stop <= 0 or side not in ("LONG", "SHORT"):
-        return {
-            "stop_pct": 0.0,
-            "risk_usdt": 0.0,
-            "position_usdt": 0.0,
-            "quantity": 0.0,
-            "valid": 0.0,
-        }
+        return {"stop_pct": 0.0, "risk_usdt": 0.0, "position_usdt": 0.0, "quantity": 0.0, "valid": 0.0}
 
-    if side == "LONG" and stop >= entry:
-        valid = False
-    elif side == "SHORT" and stop <= entry:
-        valid = False
-    else:
-        valid = True
-
+    valid = (side == "LONG" and stop < entry) or (side == "SHORT" and stop > entry)
     if not valid:
-        return {
-            "stop_pct": 0.0,
-            "risk_usdt": 0.0,
-            "position_usdt": 0.0,
-            "quantity": 0.0,
-            "valid": 0.0,
-        }
+        return {"stop_pct": 0.0, "risk_usdt": 0.0, "position_usdt": 0.0, "quantity": 0.0, "valid": 0.0}
 
     stop_pct = abs(entry - stop) / entry * 100.0
     risk_usdt = max(0.0, capital) * max(0.0, risk_pct) / 100.0
-
-    stop_fraction = stop_pct / 100.0
-    position_usdt = risk_usdt / stop_fraction if stop_fraction > 0 else 0.0
-
-    # محدود کردن ارزش اسمی پوزیشن با اهرم تنظیم‌شده.
+    position_usdt = risk_usdt / (stop_pct / 100.0) if stop_pct > 0 else 0.0
     max_notional = max(0.0, capital) * max(1.0, TARGET_LEVERAGE)
     position_usdt = min(position_usdt, max_notional)
-
     quantity = position_usdt / entry if entry > 0 else 0.0
 
     return {
@@ -1683,116 +1068,42 @@ def evaluate_risk(
     }
 
 
-def calculate_targets(
-    side: str,
-    entry: float,
-    stop: float,
-) -> Dict[str, float]:
-    """محاسبه اهداف بر اساس مضارب ریسک."""
+def calculate_targets(side: str, entry: float, stop: float) -> Dict[str, float]:
     risk = abs(entry - stop)
-
     if entry <= 0 or risk <= 0:
         return {"tp1": 0.0, "tp2": 0.0, "tp3": 0.0}
-
-    if str(side).upper() == "LONG":
-        return {
-            "tp1": _round_price(entry + risk * 1.8),
-            "tp2": _round_price(entry + risk * 2.5),
-            "tp3": _round_price(entry + risk * 3.5),
-        }
-
+    mult = 1.0 if str(side).upper() == "LONG" else -1.0
     return {
-        "tp1": _round_price(entry - risk * 1.8),
-        "tp2": _round_price(entry - risk * 2.5),
-        "tp3": _round_price(entry - risk * 3.5),
+        "tp1": _round_price(entry + mult * risk * 1.8),
+        "tp2": _round_price(entry + mult * risk * 2.5),
+        "tp3": _round_price(entry + mult * risk * 3.5),
     }
 
 
-def net_reward_risk(
-    side: str,
-    entry: float,
-    stop: float,
-    target: float,
-) -> float:
-    """
-    نسبت سود به زیان پس از برآورد هزینه رفت‌وبرگشت معامله.
-    FEE_PCT و SLIPPAGE_PCT بر حسب درصد هستند.
-    """
+def net_reward_risk(side: str, entry: float, stop: float, target: float) -> float:
     if min(entry, stop, target) <= 0:
         return 0.0
-
     side = str(side).upper()
-
     if side == "LONG":
-        gross_reward = target - entry
-        gross_risk = entry - stop
+        gross_reward, gross_risk = target - entry, entry - stop
     elif side == "SHORT":
-        gross_reward = entry - target
-        gross_risk = stop - entry
+        gross_reward, gross_risk = entry - target, stop - entry
     else:
         return 0.0
-
     if gross_reward <= 0 or gross_risk <= 0:
         return 0.0
 
-    round_trip_cost_pct = (
-        2.0 * FEE_PCT + 2.0 * SLIPPAGE_PCT
-    ) / 100.0
-
-    cost = entry * round_trip_cost_pct
-    net_reward = gross_reward - cost
-    net_risk = gross_risk + cost
-
-    if net_reward <= 0 or net_risk <= 0:
-        return 0.0
-
-    return net_reward / net_risk
+    cost = entry * (2.0 * FEE_PCT + 2.0 * SLIPPAGE_PCT) / 100.0
+    net_reward, net_risk = gross_reward - cost, gross_risk + cost
+    return net_reward / net_risk if net_reward > 0 and net_risk > 0 else 0.0
 
 
 def _safe_engine_call(func, d, *args, **kwargs):
-    """جلوگیری از متوقف شدن اسکن به علت خطای یک تحلیل فرعی."""
     try:
         return func(d, *args, **kwargs)
     except Exception as exc:
-        logging.debug(
-            "Engine function %s failed on %s: %s",
-            getattr(func, "__name__", "unknown"),
-            d.get("name", "?") if isinstance(d, dict) else "?",
-            exc,
-        )
+        log.debug("Engine %s failed on %s: %s", getattr(func, "__name__", "?"), d.get("name", "?"), exc)
         return None
-
-
-def _market_phase(d: Dict[str, Any]) -> str:
-    result = _safe_engine_call(detect_market_phase, d)
-
-    if isinstance(result, dict):
-        return str(
-            result.get("phase")
-            or result.get("name")
-            or result.get("market_phase")
-            or "UNKNOWN"
-        )
-
-    if result is not None:
-        return str(result)
-
-    return "UNKNOWN"
-
-
-def _engine_structure(d: Dict[str, Any]) -> Dict[str, Any]:
-    result = _safe_engine_call(detect_key_sr_levels, d)
-    return result if isinstance(result, dict) else {}
-
-
-def _engine_fib(d: Dict[str, Any]) -> Dict[str, Any]:
-    result = _safe_engine_call(compute_fib_levels, d)
-    return result if isinstance(result, dict) else {}
-
-
-def _engine_lit(d: Dict[str, Any], side: str) -> Dict[str, Any]:
-    result = _safe_engine_call(detect_lit_setup, d, side)
-    return result if isinstance(result, dict) else {}
 
 
 def _score_setup(
@@ -1805,53 +1116,40 @@ def _score_setup(
     zone: Dict[str, Any],
     book_ratio: Optional[float] = None,
 ) -> Tuple[int, List[str]]:
-    """
-    امتیازدهی شفاف و قابل تنظیم.
-    امتیاز نهایی بین صفر تا صد محدود می‌شود.
-    """
     score = 0
-    reasons = []
+    reasons: List[str] = []
 
-    trend4 = str(d4h.get("trend", "NEUTRAL")).upper()
-    trend1 = str(d1h.get("trend", "NEUTRAL")).upper()
+    trend4 = _trend_label(d4h)
+    trend1 = _trend_label(d1h)
+    aligned = ("BULL", "UP", "LONG") if side == "LONG" else ("BEAR", "DOWN", "SHORT")
 
-    aligned_terms = (
-        ("BULL", "UP", "LONG") if side == "LONG"
-        else ("BEAR", "DOWN", "SHORT")
-    )
-
-    if any(x in trend4 for x in aligned_terms):
+    if any(x in trend4 for x in aligned):
         score += 15
         reasons.append("روند ۴ ساعته هم‌جهت")
-
-    if any(x in trend1 for x in aligned_terms):
+    if any(x in trend1 for x in aligned):
         score += 15
         reasons.append("روند یک‌ساعته هم‌جهت")
-
     if sweep:
         score += 15
         reasons.append("جمع‌آوری نقدینگی تأییدشده")
-
     if mss:
         score += 20
         reasons.append("شکست ساختار همراه با displacement")
-
-    if zone and zone.get("kind") == "FVG":
+    if zone.get("kind") == "FVG":
         score += 12
         reasons.append("وجود ناحیه FVG معتبر")
-    elif zone and zone.get("kind") == "OB":
+    elif zone.get("kind") == "OB":
         score += 9
         reasons.append("وجود Order Block معتبر")
 
     pd = premium_discount(d15)
-    if isinstance(pd, dict):
-        location = str(pd.get("location", "")).lower()
-        if side == "LONG" and location == "discount":
-            score += 8
-            reasons.append("قیمت در محدوده Discount")
-        elif side == "SHORT" and location == "premium":
-            score += 8
-            reasons.append("قیمت در محدوده Premium")
+    zone_name = str(pd.get("zone", "")).lower()
+    if side == "LONG" and zone_name == "discount":
+        score += 8
+        reasons.append("قیمت در محدوده Discount")
+    elif side == "SHORT" and zone_name == "premium":
+        score += 8
+        reasons.append("قیمت در محدوده Premium")
 
     if book_ratio is not None:
         ratio = safe_float(book_ratio, 1.0)
@@ -1862,55 +1160,43 @@ def _score_setup(
             score += 5
             reasons.append("برتری نسبی حجم سفارش‌های فروش")
 
-    # امتیاز کوچک برای کیفیت بدنه کندل displacement
-    body_atr = safe_float(mss.get("body_atr"), 0.0) if mss else 0.0
-    if body_atr >= 1.0:
+    if safe_float(mss.get("body_atr"), 0.0) >= 1.0:
         score += 5
         reasons.append("کندل displacement قدرتمند")
 
     return int(clamp(score, 0, 100)), reasons
 
 
-def analyze_symbol(symbol: str) -> Optional[Dict[str, Any]]:
-    """
-    تحلیل یک نماد در چهار تایم‌فریم:
-    4h: جهت کلی
-    1h: تأیید روند
-    15m: sweep، MSS و ناحیه ورود
-    5m: بررسی تکمیلی و فاصله ورود
+def analyze_symbol(
+    symbol: str,
+    drop_stats: Optional[Dict[str, int]] = None,
+) -> Optional[Dict[str, Any]]:
+    def _drop(reason: str) -> None:
+        if drop_stats is not None:
+            drop_stats[reason] = drop_stats.get(reason, 0) + 1
 
-    خروجی در صورت نبود ستاپ معتبر None است.
-    """
     symbol = normalize_symbol(symbol)
     if not symbol:
         return None
 
     try:
-        candles = {}
         frames = {}
-
         for tf in ("4h", "1h", "15m", "5m"):
             raw = fetch_klines(symbol, tf, size=180)
-            candles[tf] = raw
             frames[tf] = build_tf(raw, tf)
 
-        d4h = frames["4h"]
-        d1h = frames["1h"]
-        d15 = frames["15m"]
-        d5 = frames["5m"]
+        d4h, d1h, d15, d5 = frames["4h"], frames["1h"], frames["15m"], frames["5m"]
 
-        price_data = fetch_price(symbol)
-        price = safe_float(price_data.get("price"), 0.0)
-
-        if price <= 0:
+        price = fetch_price(symbol)
+        if price is None or price <= 0:
             price = safe_float(d5.get("close"), 0.0)
-
         if price <= 0:
+            _drop("no_price")
             return None
 
-        # جهت اصلی با روند 4h و 1h تعیین می‌شود.
-        trend4 = str(d4h.get("trend", "NEUTRAL")).upper()
-        trend1 = str(d1h.get("trend", "NEUTRAL")).upper()
+        trend4 = _trend_label(d4h)
+        trend1 = _trend_label(d1h)
+        trend5 = _trend_label(d5)
 
         bullish4 = any(x in trend4 for x in ("BULL", "UP", "LONG"))
         bearish4 = any(x in trend4 for x in ("BEAR", "DOWN", "SHORT"))
@@ -1922,127 +1208,88 @@ def analyze_symbol(symbol: str) -> Optional[Dict[str, Any]]:
         elif bearish4 and bearish1:
             side = "SHORT"
         else:
+            _drop("trend_mismatch")
             return None
 
-        # Sweep و MSS باید روی یک تایم‌فریم باشند.
         sweep = detect_sweep(
             d15,
             side,
             lookback=8,
             pen_atr=coin_volatility_profile(symbol, d15)["sweep_pen_atr"],
         )
-
         if not sweep:
+            _drop("no_sweep")
             return None
 
         mss = detect_displacement_mss(d15, side, sweep)
         if not mss:
+            _drop("no_mss")
             return None
 
-        zone = pick_ict_zone(
-            d15,
-            side,
-            price=price,
-            mss=mss,
-        )
-
+        zone = pick_ict_zone(d15, side, price=price, mss=mss)
         if not zone:
+            _drop("no_zone")
             return None
 
         entry = safe_float(zone.get("mid"), 0.0)
         if entry <= 0:
+            _drop("no_zone")
             return None
 
         entry_distance = _percent_change(entry, price)
         if entry_distance > MAX_ENTRY_DIST_PCT:
+            _drop("dist_filter")
             return None
 
-        # ATR تایم‌فریم 15 دقیقه برای بافر حد ضرر
-        atr15 = safe_float(d15.get("atr"), 0.0)
-
-        stop = structural_stop(
-            side,
-            entry,
-            zone,
-            sweep=sweep,
-            atr=atr15,
-        )
-
+        stop = structural_stop(side, entry, zone, sweep=sweep, atr=safe_float(d15.get("atr"), 0.0))
         if stop <= 0:
+            _drop("stop_filter")
             return None
 
         stop_pct = _percent_change(entry, stop)
-
         if stop_pct < MIN_STOP_PCT or stop_pct > MAX_STOP_PCT:
+            _drop("stop_filter")
             return None
-
-        if side == "LONG" and stop >= entry:
-            return None
-        if side == "SHORT" and stop <= entry:
+        if (side == "LONG" and stop >= entry) or (side == "SHORT" and stop <= entry):
+            _drop("stop_filter")
             return None
 
         targets = calculate_targets(side, entry, stop)
-        tp1 = targets["tp1"]
-        tp2 = targets["tp2"]
-        tp3 = targets["tp3"]
-
-        rr1 = net_reward_risk(side, entry, stop, tp1)
+        rr1 = net_reward_risk(side, entry, stop, targets["tp1"])
         if rr1 < MIN_RR1_NET:
+            _drop("rr_filter")
             return None
 
-        # بررسی جهت تایم‌فریم 5 دقیقه؛ مخالفت شدید باعث رد ستاپ می‌شود.
-        trend5 = str(d5.get("trend", "NEUTRAL")).upper()
         opposite5 = (
-            side == "LONG"
-            and any(x in trend5 for x in ("BEAR", "DOWN", "SHORT"))
+            side == "LONG" and any(x in trend5 for x in ("BEAR", "DOWN", "SHORT"))
         ) or (
-            side == "SHORT"
-            and any(x in trend5 for x in ("BULL", "UP", "LONG"))
+            side == "SHORT" and any(x in trend5 for x in ("BULL", "UP", "LONG"))
         )
 
-        # مخالفت 5m به‌تنهایی ستاپ را حذف نمی‌کند؛ فقط امتیاز کم می‌کند.
-        try:
-            book_ratio = fetch_book_ratio(symbol, price)
-        except Exception:
-            book_ratio = None
-
-        score, reasons = _score_setup(
-            side,
-            d4h,
-            d1h,
-            d15,
-            sweep,
-            mss,
-            zone,
-            book_ratio=book_ratio,
-        )
-
+        book_ratio = fetch_book_ratio(symbol, price)
+        score, reasons = _score_setup(side, d4h, d1h, d15, sweep, mss, zone, book_ratio=book_ratio)
         if opposite5:
             score -= 8
             reasons.append("هشدار: روند ۵ دقیقه مخالف جهت ستاپ است")
 
-        # اطلاعات تکمیلی موتور ساختار
-        structure = _engine_structure(d1h)
-        fib = _engine_fib(d1h)
-        lit = _engine_lit(d15, side)
-
-        phase = _market_phase(d1h)
-
-        risk = evaluate_risk(
-            side,
-            entry,
-            stop,
-            capital=CAPITAL_USDT,
-            risk_pct=RISK_PCT,
-        )
-
+        risk = evaluate_risk(side, entry, stop, capital=CAPITAL_USDT, risk_pct=RISK_PCT)
         if not risk.get("valid"):
+            _drop("risk_filter")
             return None
 
         if score < MIN_SCORE:
+            _drop("score_filter")
             return None
 
-        volatility = coin_volatility_profile(symbol, d15)
+        structure = _safe_engine_call(detect_key_sr_levels, d1h) or {}
+        fib = _safe_engine_call(compute_fib_levels, d1h) or {}
+        lit = _safe_engine_call(detect_lit_setup, d15, side) or {}
+        phase_raw = _safe_engine_call(detect_market_phase, d1h)
+        phase = (
+            str(phase_raw.get("phase") or phase_raw.get("name") or "UNKNOWN")
+            if isinstance(phase_raw, dict)
+            else str(phase_raw or "UNKNOWN")
+        )
 
         return {
             "symbol": symbol,
@@ -2056,9 +1303,9 @@ def analyze_symbol(symbol: str) -> Optional[Dict[str, Any]]:
             "entry_high": _round_price(safe_float(zone.get("high"), entry)),
             "stop": _round_price(stop),
             "sl": _round_price(stop),
-            "tp1": tp1,
-            "tp2": tp2,
-            "tp3": tp3,
+            "tp1": targets["tp1"],
+            "tp2": targets["tp2"],
+            "tp3": targets["tp3"],
             "rr1_net": round(rr1, 2),
             "stop_pct": round(stop_pct, 3),
             "entry_distance_pct": round(entry_distance, 3),
@@ -2075,7 +1322,7 @@ def analyze_symbol(symbol: str) -> Optional[Dict[str, Any]]:
             "sweep": sweep,
             "mss": mss,
             "book_ratio": book_ratio,
-            "volatility": volatility,
+            "volatility": coin_volatility_profile(symbol, d15),
             "structure": structure,
             "fib": fib,
             "lit_setup": lit,
@@ -2083,10 +1330,12 @@ def analyze_symbol(symbol: str) -> Optional[Dict[str, Any]]:
         }
 
     except ScanError as exc:
-        logging.warning("Scan failed for %s: %s", symbol, exc)
+        _drop("scan_error")
+        log.warning("Scan failed for %s: %s", symbol, exc)
         return None
     except Exception:
-        logging.exception("Unexpected analysis error for %s", symbol)
+        _drop("exception")
+        log.exception("Unexpected analysis error for %s", symbol)
         return None
 
 
@@ -2094,21 +1343,21 @@ def analyze_symbols(
     symbols: List[str],
     limit: int = MAX_SETUPS_IN_REPORT,
 ) -> List[Dict[str, Any]]:
-    """تحلیل فهرستی از نمادها و مرتب‌سازی ستاپ‌های معتبر."""
-    results = []
-    seen = set()
+    results: List[Dict[str, Any]] = []
+    seen: Set[str] = set()
+    drop_stats: Dict[str, int] = {}
 
     for raw_symbol in symbols:
         symbol = normalize_symbol(raw_symbol)
-
         if not symbol or symbol in seen:
             continue
-
         seen.add(symbol)
-        result = analyze_symbol(symbol)
-
+        result = analyze_symbol(symbol, drop_stats=drop_stats)
         if result:
             results.append(result)
+
+    if drop_stats:
+        log.debug("Drop stats: %s", drop_stats)
 
     results.sort(
         key=lambda item: (
@@ -2117,33 +1366,22 @@ def analyze_symbols(
         ),
         reverse=True,
     )
+    return results[: max(1, int(limit))]
 
-    return results[:max(1, int(limit))]
 
 # ============================================================
-# PART 5/5 — Reports, Telegram, File Output & CLI
+# REPORTS, TELEGRAM & CLI
 # ============================================================
 
-REPORT_FILE = os.getenv("REPORT_FILE", "signal_report.txt")
-DEFAULT_SYMBOLS = os.getenv("SCAN_SYMBOLS", "")
-MAX_TELEGRAM_LENGTH = 3800
-
-
-def split_telegram_blocks(
-    blocks: List[str],
-    limit: int = MAX_TELEGRAM_LENGTH,
-) -> List[str]:
-    """تقسیم متن گزارش به پیام‌های سازگار با محدودیت تلگرام."""
+def split_telegram_blocks(blocks: List[str], limit: int = MAX_TELEGRAM_LENGTH) -> List[str]:
     limit = max(500, int(limit))
-    messages = []
-    current = ""
+    messages, current = [], ""
 
     for raw_block in blocks:
         block = str(raw_block or "").strip()
         if not block:
             continue
 
-        # تقسیم بلوک‌های بسیار طولانی
         pieces = []
         while len(block) > limit:
             cut = block.rfind("\n", 0, limit)
@@ -2151,16 +1389,13 @@ def split_telegram_blocks(
                 cut = block.rfind(" ", 0, limit)
             if cut < limit // 2:
                 cut = limit
-
             pieces.append(block[:cut].strip())
             block = block[cut:].strip()
-
         if block:
             pieces.append(block)
 
         for piece in pieces:
             candidate = piece if not current else current + "\n\n" + piece
-
             if len(candidate) <= limit:
                 current = candidate
             else:
@@ -2170,38 +1405,23 @@ def split_telegram_blocks(
 
     if current:
         messages.append(current)
-
     return messages
 
 
-def split_message(
-    report: str,
-    limit: int = MAX_TELEGRAM_LENGTH,
-) -> List[str]:
-    """نام سازگار با نسخه‌هایی که split_message را import می‌کنند."""
-    return split_telegram_blocks(
-        str(report or "").split("\n\n"),
-        limit=limit,
-    )
+def split_message(report: str, limit: int = MAX_TELEGRAM_LENGTH) -> List[str]:
+    return split_telegram_blocks(str(report or "").split("\n\n"), limit=limit)
 
 
 def _format_signal(signal: Dict[str, Any], number: int) -> str:
-    """تبدیل خروجی تحلیل به متن خوانا."""
     side = str(signal.get("side", "?")).upper()
     symbol = str(signal.get("symbol", "?"))
-
     emoji = "🟢" if side == "LONG" else "🔴"
 
     lines = [
         f"{number}) {emoji} {symbol} — {side}",
         f"امتیاز: {signal.get('score', 0)}/100",
         f"قیمت فعلی: {fmt_price(signal.get('price', 0))}",
-        (
-            "ناحیه ورود: "
-            f"{fmt_price(signal.get('entry_low', 0))}"
-            " تا "
-            f"{fmt_price(signal.get('entry_high', 0))}"
-        ),
+        f"ناحیه ورود: {fmt_price(signal.get('entry_low', 0))} تا {fmt_price(signal.get('entry_high', 0))}",
         f"ورود محاسباتی: {fmt_price(signal.get('entry', 0))}",
         f"حد ضرر: {fmt_price(signal.get('stop', 0))}",
         f"هدف اول: {fmt_price(signal.get('tp1', 0))}",
@@ -2222,55 +1442,36 @@ def _format_signal(signal: Dict[str, Any], number: int) -> str:
 
     zone = signal.get("zone") or {}
     if zone:
-        lines.append(
-            f"نوع ناحیه: {zone.get('kind', 'UNKNOWN')} "
-            f"({zone.get('tf', '?')})"
-        )
+        lines.append(f"نوع ناحیه: {zone.get('kind', 'UNKNOWN')} ({zone.get('tf', '?')})")
 
     sweep = signal.get("sweep") or {}
     if sweep:
-        lines.append(
-            f"Sweep: {sweep.get('pool_type', 'liquidity')} "
-            f"در سطح {fmt_price(sweep.get('level', 0))}"
-        )
+        lines.append(f"Sweep: {sweep.get('pool_type', 'liquidity')} در سطح {fmt_price(sweep.get('level', 0))}")
 
     mss = signal.get("mss") or {}
     if mss:
-        lines.append(
-            f"MSS: کندل {mss.get('idx', '?')} "
-            f"| قدرت بدنه: {safe_float(mss.get('body_atr'), 0):.2f} ATR"
-        )
+        lines.append(f"MSS: کندل {mss.get('idx', '?')} | قدرت بدنه: {safe_float(mss.get('body_atr'), 0):.2f} ATR")
 
     reasons = signal.get("reasons") or []
     if reasons:
         lines.append("دلایل تأیید:")
         lines.extend(f"  • {reason}" for reason in reasons)
 
-    lines.append("")
-
     return "\n".join(lines)
 
 
-def build_report(
-    signals: List[Dict[str, Any]],
-    scanned_count: Optional[int] = None,
-) -> str:
-    """ساخت گزارش نهایی اسکن."""
-    now = local_now()
-
+def build_report(signals: List[Dict[str, Any]], scanned_count: Optional[int] = None) -> str:
     header = [
         "📊 LBank AI Market Scanner",
-        f"زمان گزارش: {now}",
+        f"زمان گزارش: {local_now()}",
         f"تعداد ستاپ معتبر: {len(signals)}",
     ]
-
     if scanned_count is not None:
         header.append(f"تعداد نمادهای بررسی‌شده: {scanned_count}")
 
     header.extend([
         "",
-        "⚠️ این گزارش صرفاً تحلیل و پایش بازار است؛ "
-        "هیچ سفارش خرید یا فروشی ثبت نمی‌کند.",
+        "⚠️ این گزارش صرفاً تحلیل و پایش بازار است؛ هیچ سفارش خرید یا فروشی ثبت نمی‌کند.",
         "",
         "=" * 32,
         "",
@@ -2280,34 +1481,18 @@ def build_report(
         header.append("در این دور اسکن، ستاپی با شرایط تعیین‌شده پیدا نشد.")
         return "\n".join(header)
 
-    sections = [
-        _format_signal(signal, i + 1)
-        for i, signal in enumerate(signals)
-    ]
-
+    sections = [_format_signal(signal, i + 1) for i, signal in enumerate(signals)]
     return "\n".join(header) + "\n\n".join(sections)
 
 
-def write_report_file(
-    report: str,
-    path: Optional[str] = None,
-) -> str:
-    """ذخیره گزارش در فایل متنی و برگرداندن مسیر آن."""
+def write_report_file(report: str, path: Optional[str] = None) -> str:
     output_path = path or REPORT_FILE
-
-    try:
-        directory = os.path.dirname(os.path.abspath(output_path))
-        os.makedirs(directory, exist_ok=True)
-
-        with open(output_path, "w", encoding="utf-8") as file:
-            file.write(str(report or "").rstrip() + "\n")
-
-        logging.info("Report saved: %s", output_path)
-        return output_path
-
-    except OSError as exc:
-        logging.error("Could not write report %s: %s", output_path, exc)
-        raise
+    directory = os.path.dirname(os.path.abspath(output_path))
+    os.makedirs(directory, exist_ok=True)
+    with open(output_path, "w", encoding="utf-8") as file:
+        file.write(str(report or "").rstrip() + "\n")
+    log.info("Report saved: %s", output_path)
+    return output_path
 
 
 def send_telegram(
@@ -2315,22 +1500,14 @@ def send_telegram(
     chat_id: Optional[str] = None,
     token: Optional[str] = None,
 ) -> bool:
-    """
-    ارسال گزارش به تلگرام.
-    ارسال مستقیم انجام می‌شود؛ کنترل فاصله زمانی ارسال در run_once است.
-    """
     bot_token = token or TELEGRAM_BOT_TOKEN
     target_chat = chat_id or TELEGRAM_CHAT_ID
-
     if not bot_token or not target_chat:
-        logging.warning(
-            "Telegram credentials are not configured; message not sent."
-        )
+        log.warning("Telegram credentials are not configured; message not sent.")
         return False
 
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
     chunks = split_message(str(message or ""))
-
     if not chunks:
         return False
 
@@ -2340,38 +1517,27 @@ def send_telegram(
             "text": chunk,
             "disable_web_page_preview": "true",
         }).encode("utf-8")
-
         request = urllib.request.Request(
             url,
             data=payload,
             headers={
                 "Content-Type": "application/x-www-form-urlencoded",
-                "User-Agent": "LBank-AI-Scanner/13.0",
+                "User-Agent": "LBank-AI-Scanner/13.1",
             },
             method="POST",
         )
-
         try:
             with urllib.request.urlopen(request, timeout=20) as response:
-                raw = response.read().decode("utf-8", errors="replace")
-                result = json.loads(raw)
-
+                result = json.loads(response.read().decode("utf-8", errors="replace"))
             if not result.get("ok"):
-                logging.error("Telegram API rejected message: %s", result)
+                log.error("Telegram API rejected message: %s", result)
                 return False
-
-        except (
-            urllib.error.URLError,
-            urllib.error.HTTPError,
-            TimeoutError,
-            json.JSONDecodeError,
-        ) as exc:
-            logging.error("Telegram send failed: %s", exc)
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, json.JSONDecodeError) as exc:
+            log.error("Telegram send failed: %s", exc)
             return False
-
         time.sleep(0.4)
 
-    logging.info("Telegram report sent successfully.")
+    log.info("Telegram report sent successfully.")
     return True
 
 
@@ -2385,65 +1551,34 @@ def _load_send_state() -> Dict[str, Any]:
 
 
 def _save_send_state(timestamp: Optional[float] = None) -> None:
-    state = {"last_sent": timestamp or time.time()}
-
     try:
         with open(SEND_STATE_FILE, "w", encoding="utf-8") as file:
-            json.dump(state, file)
+            json.dump({"last_sent": timestamp or time.time()}, file)
     except OSError as exc:
-        logging.warning("Could not save Telegram send state: %s", exc)
+        log.warning("Could not save Telegram send state: %s", exc)
 
 
 def telegram_send_allowed(force: bool = False) -> bool:
-    """بررسی فاصله زمانی ارسال گزارش‌ها."""
     if force:
         return True
-
-    state = _load_send_state()
-    last_sent = safe_float(state.get("last_sent"), 0.0)
-
-    interval = max(0, SEND_EVERY_HOURS) * 3600
-    return time.time() - last_sent >= interval
+    last_sent = safe_float(_load_send_state().get("last_sent"), 0.0)
+    return time.time() - last_sent >= max(0.0, SEND_EVERY_HOURS) * 3600
 
 
 def get_scan_symbols() -> List[str]:
-    """
-    دریافت نمادها از SCAN_SYMBOLS یا فهرست جفت‌ارزهای LBank.
-    مقدار SCAN_SYMBOLS می‌تواند با کاما جدا شده باشد.
-    """
-    if DEFAULT_SYMBOLS.strip():
-        raw_symbols = DEFAULT_SYMBOLS.replace(";", ",").split(",")
-        return list(dict.fromkeys(
-            normalize_symbol(x) for x in raw_symbols if normalize_symbol(x)
-        ))
+    source = SCAN_SYMBOLS_ENV.strip() or DEFAULT_SYMBOLS_LIST
+    if source:
+        raw_symbols = source.replace(";", ",").split(",")
+        symbols = [normalize_symbol(x) for x in raw_symbols if normalize_symbol(x)]
+        if symbols:
+            return list(dict.fromkeys(symbols))
 
-    try:
-        pairs = fetch_pairs()
-    except Exception as exc:
-        logging.warning("Could not fetch trading pairs: %s", exc)
-        pairs = []
-
-    symbols = []
-
-    for item in pairs:
-        if isinstance(item, str):
-            symbol = item
-        elif isinstance(item, dict):
-            symbol = (
-                item.get("symbol")
-                or item.get("pair")
-                or item.get("currencyPair")
-                or ""
-            )
-        else:
-            continue
-
-        normalized = normalize_symbol(symbol)
-
-        if normalized and normalized.endswith("USDT"):
-            symbols.append(normalized)
-
-    # حذف نمادهای تکراری و محدود کردن تعداد درخواست‌ها
+    pairs = fetch_pairs() or set()
+    symbols = [
+        normalize_symbol(item)
+        for item in pairs
+        if normalize_symbol(item).endswith("USDT")
+    ]
     return list(dict.fromkeys(symbols))[:100]
 
 
@@ -2452,98 +1587,47 @@ def run_once(
     force_telegram: bool = False,
     send_report: bool = True,
 ) -> str:
-    """
-    اجرای یک دور اسکن، ساخت گزارش، ذخیره فایل و ارسال اختیاری تلگرام.
-    """
-    scan_list = symbols if symbols is not None else get_scan_symbols()
+    if NEWS_PAUSE:
+        log.info("NEWS_PAUSE is active; skipping scan.")
+        report = build_report([], scanned_count=0)
+        write_report_file(report)
+        return report
 
-    scan_list = list(dict.fromkeys(
-        normalize_symbol(s) for s in scan_list if normalize_symbol(s)
-    ))
+    scan_list = symbols if symbols is not None else get_scan_symbols()
+    scan_list = list(dict.fromkeys(normalize_symbol(s) for s in scan_list if normalize_symbol(s)))
 
     if not scan_list:
         report = build_report([], scanned_count=0)
         write_report_file(report)
         return report
 
-    logging.info("Starting scan of %d symbols.", len(scan_list))
-
-    signals = analyze_symbols(
-        scan_list,
-        limit=MAX_SETUPS_IN_REPORT,
-    )
-
-    report = build_report(
-        signals,
-        scanned_count=len(scan_list),
-    )
-
+    log.info("Starting scan of %d symbols.", len(scan_list))
+    signals = analyze_symbols(scan_list, limit=MAX_SETUPS_IN_REPORT)
+    report = build_report(signals, scanned_count=len(scan_list))
     write_report_file(report)
 
     if send_report:
         if telegram_send_allowed(force=force_telegram):
-            sent = send_telegram(report)
-            if sent:
+            if send_telegram(report):
                 _save_send_state()
         else:
-            logging.info(
-                "Telegram report skipped: send interval has not elapsed."
-            )
+            log.info("Telegram report skipped: send interval has not elapsed.")
 
-    logging.info(
-        "Scan completed. Valid setups: %d / %d",
-        len(signals),
-        len(scan_list),
-    )
-
+    log.info("Scan completed. Valid setups: %d / %d", len(signals), len(scan_list))
     return report
 
 
-def configure_logging(verbose: bool = False) -> None:
-    level = logging.DEBUG if verbose else logging.INFO
-
-    logging.basicConfig(
-        level=level,
-        format="%(asctime)s | %(levelname)s | %(message)s",
-        datefmt="%Y-%m-%d %H:%M:%S",
-    )
-
-
 def main(argv: Optional[List[str]] = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="LBank AI Market Scanner — analysis only"
-    )
-
-    parser.add_argument(
-        "--symbols",
-        type=str,
-        default="",
-        help="نمادها با کاما جدا شوند؛ مثال BTCUSDT,ETHUSDT",
-    )
-
-    parser.add_argument(
-        "--no-telegram",
-        action="store_true",
-        help="گزارش ذخیره شود ولی به تلگرام ارسال نشود",
-    )
-
-    parser.add_argument(
-        "--force-telegram",
-        action="store_true",
-        help="نادیده گرفتن محدودیت فاصله زمانی ارسال",
-    )
-
-    parser.add_argument(
-        "--verbose",
-        action="store_true",
-        help="فعال کردن گزارش‌های Debug",
-    )
+    parser = argparse.ArgumentParser(description="LBank AI Market Scanner — analysis only")
+    parser.add_argument("--symbols", type=str, default="", help="نمادها با کاما جدا شوند؛ مثال BTCUSDT,ETHUSDT")
+    parser.add_argument("--no-telegram", action="store_true", help="گزارش ذخیره شود ولی به تلگرام ارسال نشود")
+    parser.add_argument("--force-telegram", action="store_true", help="نادیده گرفتن محدودیت فاصله زمانی ارسال")
+    parser.add_argument("--verbose", action="store_true", help="فعال کردن گزارش‌های Debug")
 
     args = parser.parse_args(argv)
     configure_logging(args.verbose)
 
     symbols = None
-
     if args.symbols.strip():
         symbols = [
             normalize_symbol(x)
@@ -2557,16 +1641,13 @@ def main(argv: Optional[List[str]] = None) -> int:
             force_telegram=args.force_telegram,
             send_report=not args.no_telegram,
         )
-
         print(report)
         return 0
-
     except KeyboardInterrupt:
-        logging.warning("Scan interrupted by user.")
+        log.warning("Scan interrupted by user.")
         return 130
-
     except Exception:
-        logging.exception("Scanner execution failed.")
+        log.exception("Scanner execution failed.")
         return 1
 
 
