@@ -1,9 +1,9 @@
 {
-  "updated_at": 1798167752,
+  "updated_at": 1798194016,
   "symbols": {
     "BTC_USDT": {
       "symbol": "BTC_USDT",
-      "price": 49260.96,
+      "price": 50370.0,
       "source": "اسپات LBank (fallback)",
       "trends": {
         "4h": "UP",
@@ -28,12 +28,12 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:صعودی | مومنتوم -4.40 | ناحیه موج: premium (61%). شواهد: لانگ: MSS(15m) ; شورت: Sweep BSL(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1798167720
+      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:صعودی | مومنتوم +5.46 | ناحیه موج: premium (93%). شواهد: لانگ: MSS(15m) ; شورت: Sweep BSL(15m). دلیل رد: لانگ — ورود/حد ضرر ساختاری با ریسک 0.45 تا 2.2% پیدا نشد؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1798193977
     },
     "ETH_USDT": {
       "symbol": "ETH_USDT",
-      "price": 1559.62,
+      "price": 1598.36,
       "source": "اسپات LBank (fallback)",
       "trends": {
         "4h": "UP",
@@ -58,16 +58,46 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:صعودی | مومنتوم -4.33 | ناحیه موج: discount (43%). شواهد: لانگ: MSS(15m) ; شورت: Sweep BSL+EQ(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1798167725
+      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:صعودی | مومنتوم +2.71 | ناحیه موج: premium (95%). شواهد: لانگ: MSS(15m) ; شورت: Sweep BSL(15m). دلیل رد: لانگ — ورود/حد ضرر ساختاری با ریسک 0.45 تا 2.2% پیدا نشد؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1798193982
     },
     "SOL_USDT": {
       "symbol": "SOL_USDT",
-      "price": 61.25,
+      "price": 62.09,
       "source": "اسپات LBank (fallback)",
       "trends": {
         "4h": "UP",
         "1h": "UP",
+        "15m": "RANGE"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "risk_pct": null,
+      "tp1": null,
+      "tp2": null,
+      "tp3": null,
+      "rr1": null,
+      "rr2": null,
+      "rr3": null,
+      "tp_labels": null,
+      "status": null,
+      "counter": false,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "lit_tag": null,
+      "sniper_score": 0.0,
+      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:رنج | مومنتوم -0.19 | ناحیه موج: premium (91%). شواهد: لانگ: MSS(15m) ; شورت: Sweep BSL(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1798193987
+    },
+    "LTC_USDT": {
+      "symbol": "LTC_USDT",
+      "price": 42.48,
+      "source": "اسپات LBank (fallback)",
+      "trends": {
+        "4h": "RANGE",
+        "1h": "RANGE",
         "15m": "UP"
       },
       "has_setup": false,
@@ -88,12 +118,12 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:صعودی | مومنتوم -2.19 | ناحیه موج: premium (62%). شواهد: لانگ: Sweep SSL(5m) ; شورت: Sweep BSL+EQ(15m)+MSS(5m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1798167729
+      "analysis_fa": "روند 4H:رنج / 1H:رنج / 15m:صعودی | مومنتوم -3.82 | ناحیه موج: premium (78%). شواهد: لانگ: Sweep SSL(15m) ; شورت: Sweep BSL+EQ(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — کندل نزولی تایید روی 5m/15m بسته نشده.",
+      "last_seen_ts": 1798193992
     },
-    "LTC_USDT": {
-      "symbol": "LTC_USDT",
-      "price": 42.33,
+    "HYPE_USDT": {
+      "symbol": "HYPE_USDT",
+      "price": 69.92,
       "source": "اسپات LBank (fallback)",
       "trends": {
         "4h": "UP",
@@ -102,95 +132,35 @@
       },
       "has_setup": true,
       "side": "SHORT",
-      "entry": 42.33,
-      "sl": 42.73732685,
-      "risk_pct": 0.9623,
-      "tp1": 41.26,
-      "tp2": 41.02,
-      "tp3": 40.33,
-      "rr1": 2.22,
-      "rr2": 2.75,
-      "rr3": 4.25,
+      "entry": 70.6775,
+      "sl": 71.04997811,
+      "risk_pct": 0.527,
+      "tp1": 69.3,
+      "tp2": 68.99,
+      "tp3": 68.73,
+      "rr1": 2.83,
+      "rr2": 3.5,
+      "rr3": 4.07,
       "tp_labels": [
-        "SSL 1H",
-        "SSL 1H",
-        "SSL 1H"
+        "SSL 15m",
+        "SSL 15m",
+        "SSL 15m"
       ],
-      "status": "قیمت در محدوده داخل زون FVG (15m) است؛ پس از بسته شدن کندل تایید در جهت SHORT بررسی شود.",
+      "status": "منتظر بازگشت قیمت به زون عرضه FVG (15m) (70.6775 | +1.08%) و رد شدن با کندل نزولی بمانید.",
       "counter": true,
-      "sweep_pool": "BSL+EQ",
+      "sweep_pool": "BSL",
       "sweep_tf": "15m",
-      "lit_tag": "LIT-Short (5m)",
-      "sniper_score": 10.5,
-      "analysis_fa": "جهت شورت با امتیاز 10.5 | روند 4H:صعودی، 1H:رنج، 15m:نزولی | مومنتوم -9.34 | شواهد: سوئیپ BSL+EQ در 15m، LIT در 5m روی 42.6000، MSS در 5m، زون FVG (15m). موقعیت موج: premium (65%). خلاف روند HTF؛ ریسک را نصف کنید. خلاف BTC (فقط به‌خاطر Sweep+MSS کامل). ورود بر اساس داخل زون FVG (15m): 42.3300، SL: 42.7373، TP1=41.2600 [SSL 1H] (RR 2.22)، TP2=41.0200 [SSL 1H] (RR 2.75)، TP3=40.3300 [SSL 1H] (RR 4.25). ابطال با کلوز 15m فراتر از SL.",
-      "last_seen_ts": 1798167733
-    },
-    "HYPE_USDT": {
-      "symbol": "HYPE_USDT",
-      "price": 70.37,
-      "source": "اسپات LBank (fallback)",
-      "trends": {
-        "4h": "UP",
-        "1h": "UP",
-        "15m": "UP"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "risk_pct": null,
-      "tp1": null,
-      "tp2": null,
-      "tp3": null,
-      "rr1": null,
-      "rr2": null,
-      "rr3": null,
-      "tp_labels": null,
-      "status": null,
-      "counter": false,
-      "sweep_pool": null,
-      "sweep_tf": null,
       "lit_tag": null,
-      "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:صعودی | مومنتوم +1.60 | ناحیه موج: premium (79%). شواهد: لانگ: Sweep SSL(5m)+MSS(15m) ; شورت: Sweep BSL+EQ(15m). دلیل رد: لانگ — ورود/حد ضرر ساختاری با ریسک 0.45 تا 2.2% پیدا نشد؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1798167737
+      "sniper_score": 8.13,
+      "analysis_fa": "جهت شورت با امتیاز 8.1 | روند 4H:صعودی، 1H:رنج، 15m:نزولی | مومنتوم -9.66 | شواهد: سوئیپ BSL در 15m، MSS در 15m، زون FVG (15m). موقعیت موج: premium (62%). خلاف روند HTF؛ ریسک را نصف کنید. خلاف BTC (فقط به‌خاطر Sweep+MSS کامل). ورود بر اساس زون عرضه FVG (15m): 70.6775، SL: 71.0500، TP1=69.3000 [SSL 15m] (RR 2.83)، TP2=68.9900 [SSL 15m] (RR 3.50)، TP3=68.7300 [SSL 15m] (RR 4.07). ابطال با کلوز 15m فراتر از SL.",
+      "last_seen_ts": 1798193997
     },
     "XAUT_USDT": {
       "symbol": "XAUT_USDT",
-      "price": 3622.5,
+      "price": 3620.2,
       "source": "اسپات LBank (fallback)",
       "trends": {
-        "4h": "DOWN",
-        "1h": "RANGE",
-        "15m": "UP"
-      },
-      "has_setup": false,
-      "side": null,
-      "entry": null,
-      "sl": null,
-      "risk_pct": null,
-      "tp1": null,
-      "tp2": null,
-      "tp3": null,
-      "rr1": null,
-      "rr2": null,
-      "rr3": null,
-      "tp_labels": null,
-      "status": null,
-      "counter": false,
-      "sweep_pool": null,
-      "sweep_tf": null,
-      "lit_tag": null,
-      "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:نزولی / 1H:رنج / 15m:صعودی | مومنتوم +2.98 | ناحیه موج: discount (45%). شواهد: لانگ: Sweep SSL+EQ(15m) ; شورت: Sweep BSL+EQ(15m). دلیل رد: لانگ — ورود/حد ضرر ساختاری با ریسک 0.45 تا 2.2% پیدا نشد؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1798167741
-    },
-    "PAXG_USDT": {
-      "symbol": "PAXG_USDT",
-      "price": 3612.94,
-      "source": "اسپات LBank (fallback)",
-      "trends": {
-        "4h": "DOWN",
+        "4h": "RANGE",
         "1h": "RANGE",
         "15m": "RANGE"
       },
@@ -212,17 +182,47 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:نزولی / 1H:رنج / 15m:رنج | مومنتوم +0.75 | ناحیه موج: discount (37%). شواهد: لانگ: Sweep SSL(5m). دلیل رد: لانگ — ورود/حد ضرر ساختاری با ریسک 0.45 تا 2.2% پیدا نشد؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1798167745
+      "analysis_fa": "روند 4H:رنج / 1H:رنج / 15m:رنج | مومنتوم -5.58 | ناحیه موج: discount (29%). شواهد: لانگ: Sweep SSL+EQ(15m) ; شورت: MSS(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — ورود/حد ضرر ساختاری با ریسک 0.45 تا 2.2% پیدا نشد.",
+      "last_seen_ts": 1798194001
+    },
+    "PAXG_USDT": {
+      "symbol": "PAXG_USDT",
+      "price": 3612.31,
+      "source": "اسپات LBank (fallback)",
+      "trends": {
+        "4h": "RANGE",
+        "1h": "RANGE",
+        "15m": "RANGE"
+      },
+      "has_setup": false,
+      "side": null,
+      "entry": null,
+      "sl": null,
+      "risk_pct": null,
+      "tp1": null,
+      "tp2": null,
+      "tp3": null,
+      "rr1": null,
+      "rr2": null,
+      "rr3": null,
+      "tp_labels": null,
+      "status": null,
+      "counter": false,
+      "sweep_pool": null,
+      "sweep_tf": null,
+      "lit_tag": null,
+      "sniper_score": 0.0,
+      "analysis_fa": "روند 4H:رنج / 1H:رنج / 15m:رنج | مومنتوم +0.22 | ناحیه موج: discount (31%). شواهد: لانگ: MSS(15m) ; شورت: MSS(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1798194006
     },
     "ZEC_USDT": {
       "symbol": "ZEC_USDT",
-      "price": 806.05,
+      "price": 815.45,
       "source": "اسپات LBank (fallback)",
       "trends": {
         "4h": "UP",
         "1h": "UP",
-        "15m": "RANGE"
+        "15m": "DOWN"
       },
       "has_setup": false,
       "side": null,
@@ -242,15 +242,15 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:رنج | مومنتوم -1.19 | ناحیه موج: premium (83%). شواهد: لانگ: Sweep SSL+EQ(5m)+MSS(15m) ; شورت: Sweep BSL+EQ(5m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1798167749
+      "analysis_fa": "روند 4H:صعودی / 1H:صعودی / 15m:نزولی | مومنتوم -6.51 | ناحیه موج: premium (87%). شواهد: لانگ: Sweep SSL+EQ(15m)+MSS(5m) ; شورت: Sweep BSL+EQ(5m)+MSS(5m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1798194011
     },
     "AGT_USDT": {
       "symbol": "AGT_USDT",
-      "price": 0.038276,
+      "price": 0.038999,
       "source": "اسپات LBank (fallback)",
       "trends": {
-        "4h": "UP",
+        "4h": "DOWN",
         "1h": "DOWN",
         "15m": "DOWN"
       },
@@ -272,8 +272,8 @@
       "sweep_tf": null,
       "lit_tag": null,
       "sniper_score": 0.0,
-      "analysis_fa": "روند 4H:صعودی / 1H:نزولی / 15m:نزولی | مومنتوم +0.52 | ناحیه موج: discount (7%). شواهد: لانگ: Sweep SSL+EQ(15m) ; شورت: MSS(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
-      "last_seen_ts": 1798167752
+      "analysis_fa": "روند 4H:نزولی / 1H:نزولی / 15m:نزولی | مومنتوم +2.82 | ناحیه موج: discount (47%). شواهد: لانگ: Sweep SSL(5m) ; شورت: Sweep BSL+EQ(15m)+MSS(15m). دلیل رد: لانگ — مومنتوم صعودی کافی نیست یا هر دو روند 4H/1H نزولی‌اند؛ شورت — مومنتوم نزولی کافی نیست یا هر دو روند 4H/1H صعودی‌اند.",
+      "last_seen_ts": 1798194016
     }
   },
   "journal": {
@@ -292,7 +292,7 @@
         "rr3": 3.52,
         "be_r": -0.07274931797514397,
         "created_ts": 1798059060,
-        "last_eval_ts": 1798167300.0,
+        "last_eval_ts": 1798193400.0,
         "status": "open",
         "stage": 0,
         "realized": 0.0,
@@ -312,7 +312,7 @@
         "rr3": 3.23,
         "be_r": -0.08775137111517366,
         "created_ts": 1798059089,
-        "last_eval_ts": 1798167300.0,
+        "last_eval_ts": 1798193700.0,
         "status": "open",
         "stage": 0,
         "realized": 0.0,
@@ -332,11 +332,30 @@
         "rr3": 2.49,
         "be_r": -0.10469377072064213,
         "created_ts": 1798059106,
-        "last_eval_ts": 1798167300.0,
+        "last_eval_ts": 1798193700.0,
         "status": "open",
         "stage": 0,
         "realized": 0.0,
         "entered_ts": 1798073100.0
+      },
+      {
+        "id": "HYPE_USDT-1798193997",
+        "symbol": "HYPE_USDT",
+        "side": "SHORT",
+        "entry": 70.6775,
+        "sl": 71.04997811,
+        "tp1": 69.3,
+        "tp2": 68.99,
+        "tp3": 68.73,
+        "rr1": 2.83,
+        "rr2": 3.5,
+        "rr3": 4.07,
+        "be_r": -0.1854714064914992,
+        "created_ts": 1798193997,
+        "last_eval_ts": 1798193996,
+        "status": "pending",
+        "stage": 0,
+        "realized": 0.0
       }
     ],
     "closed": [
