@@ -30,15 +30,16 @@ if STRATEGY not in ("trend", "reversion"):
 STATE_PATH = os.getenv("STATE_PATH_V4", f".mini_bot_state_v4_{STRATEGY}.json")
 
 COOLDOWN_SEC = int(os.getenv("COOLDOWN_SEC", "1800"))
-STALE_WARN_HOURS = float(os.getenv("STALE_WARN_HOURS", "2.0"))
-ATR_MULT = float(os.getenv("ATR_MULT", "1.5"))  # SL = ATR * mult
+ATR_MULT = float(os.getenv("ATR_MULT", "1.5"))
 SL_MIN_PCT = float(os.getenv("SL_MIN_PCT", "0.004"))
 SL_MAX_PCT = float(os.getenv("SL_MAX_PCT", "0.02"))
-MIN_RR = float(os.getenv("MIN_RR", "1.0"))  # net of costs
-ADX_MAX = float(os.getenv("ADX_MAX", "25"))  # skip trending markets
-COST_PCT = float(os.getenv("COST_PCT", "0.0012"))  # round-trip fee + slippage
+MIN_RR = float(os.getenv("MIN_RR", "1.0"))
+ADX_MAX = float(os.getenv("ADX_MAX", "25"))
+ADX_MIN_TREND = float(os.getenv("ADX_MIN_TREND", "18"))
+BREAKOUT_LOOKBACK = int(os.getenv("BREAKOUT_LOOKBACK", "24"))
+COST_PCT = float(os.getenv("COST_PCT", "0.0012"))
 MAX_HOLD_BARS = int(os.getenv("MAX_HOLD_BARS", "32"))
-MAX_OPEN = int(os.getenv("MAX_OPEN", "2"))  # correlated-risk limit
+MAX_OPEN = int(os.getenv("MAX_OPEN", "2"))
 MAX_ENTRY_DELAY_SEC = int(os.getenv("MAX_ENTRY_DELAY_SEC", "300"))
 ENTRY_BAND_PCT = float(os.getenv("ENTRY_BAND_PCT", "0.004"))
 
@@ -57,7 +58,7 @@ def _http_get_json(url: str, timeout: int = 12):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/3.0)",
+            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/4.1)",
             "Accept": "application/json",
         },
     )
@@ -71,7 +72,6 @@ def _finalize_rows(dedup: dict):
 
 
 def _parse_rows(series, vol_idx: int = 5):
-    """Rows are [ts, open, high, low, close, ...]; returns (ts, h, l, c, v)."""
     dedup = {}
     for x in series or []:
         if not isinstance(x, (list, tuple)) or len(x) <= vol_idx:
@@ -90,7 +90,6 @@ def _parse_rows(series, vol_idx: int = 5):
 
 
 def fetch_lbank_klines(sym: str, tf: str = "minute15", size: int = 150):
-    # LBank requires a start time (seconds) for kline requests
     params = {
         "symbol": sym.lower(),
         "size": size,
@@ -143,7 +142,6 @@ def fetch_kraken_klines(sym: str, interval: int = 15):
     if not isinstance(res, dict):
         return []
     series = next((v for k, v in res.items() if k != "last" and isinstance(v, list)), [])
-    # Kraken: [time, open, high, low, close, vwap, volume, count]
     return _parse_rows(series, vol_idx=6)
 
 
@@ -161,7 +159,6 @@ def fetch_binance_klines(sym: str, interval: str = "15m", limit: int = 150):
 
 
 def fetch_klines(sym: str):
-    """Return only CLOSED 15m candles from real exchange data."""
     providers = [
         ("OKX-SWAP", fetch_okx_swap_klines),
         ("OKX-SPOT", fetch_okx_spot_klines),
@@ -188,7 +185,6 @@ def vwap(rows, n: int = 64):
 
 
 def atr_adx(rows, n: int = 14):
-    """Wilder ATR and ADX."""
     atr = plus = minus = adx = 0.0
     count = 0
     for i in range(1, len(rows)):
@@ -267,7 +263,6 @@ def load_state(path: str):
         if not isinstance(d, dict):
             raise ValueError("state is not a JSON object")
     except Exception as e:
-        # Stop instead of silently overwriting the journal
         raise SystemExit(f"[STATE ERR] cannot read {path}: {e}")
     for key, value in empty_state().items():
         d.setdefault(key, value)
@@ -330,26 +325,53 @@ def ema(values, n: int):
 
 
 def analyze_trend(rows):
-    """Breakout of the last 48 high-low range, in the direction of EMA100."""
+    """Breakout of recent range OR VWAP pullback in direction of EMA100."""
     price = rows[-1][3]
+    prev_close = rows[-2][3]
+    vw = vwap(rows)
     atr, adx = atr_adx(rows)
-    prior = rows[-49:-1]
+    lb = min(BREAKOUT_LOOKBACK, len(rows) - 2)
+    prior = rows[-(lb + 1) : -1]
     trend = ema([r[3] for r in rows], 100)
+
+    hi_break = price > max(r[1] for r in prior) and price > trend and price > vw
+    lo_break = price < min(r[2] for r in prior) and price < trend and price < vw
+
+    # Secondary pullback trigger to avoid missing strong trends waiting for a fresh high/low
+    recent_low = min(r[2] for r in rows[-6:-1])
+    recent_high = max(r[1] for r in rows[-6:-1])
+    long_pullback = (
+        price > trend
+        and price > vw
+        and prev_close <= vw * 1.003
+        and price > prev_close
+        and recent_low <= vw * 1.004
+    )
+    short_pullback = (
+        price < trend
+        and price < vw
+        and prev_close >= vw * 0.997
+        and price < prev_close
+        and recent_high >= vw * 0.996
+    )
+
     side = "WAIT"
-    if price > max(r[1] for r in prior) and price > trend:
+    if hi_break or long_pullback:
         side = "LONG"
-    elif price < min(r[2] for r in prior) and price < trend:
+    elif lo_break or short_pullback:
         side = "SHORT"
-    a = {"price": price, "vwap": vwap(rows), "adx": adx, "side": side, "plan": None, "why": ""}
+
+    a = {"price": price, "vwap": vw, "adx": adx, "side": side, "plan": None, "why": ""}
     if side == "WAIT":
-        a["why"] = "شکست معتبر نداریم"
+        a["why"] = "شکست یا پول‌بک معتبر نداریم"
         return a
-    if adx < 20:
+    if adx < ADX_MIN_TREND:
         a["why"] = f"روند ضعیف (ADX {adx:.0f})"
         return a
+
     sign = 1 if side == "LONG" else -1
-    sl_dist = min(max(atr * 2.0, price * SL_MIN_PCT), price * SL_MAX_PCT)
-    sl, tp = price - sign * sl_dist, price + sign * 2.5 * sl_dist
+    sl_dist = min(max(atr * ATR_MULT, price * SL_MIN_PCT), price * SL_MAX_PCT)
+    sl, tp = price - sign * sl_dist, price + sign * 2.2 * sl_dist
     rr = net_rr(price, sl, tp)
     if rr < MIN_RR:
         a["why"] = f"R:R کم ({rr:.2f})"
@@ -359,12 +381,10 @@ def analyze_trend(rows):
 
 
 def analyze(rows):
-    """Single source of truth for live trading and backtest."""
     return analyze_trend(rows) if STRATEGY == "trend" else analyze_reversion(rows)
 
 
 def check_exit(pos, rows):
-    """Return (outcome, net_r, ts) or None. SL wins if both hit in one candle."""
     last_eval = int(pos.get("last_eval_ts", pos["candle_ts"]))
     entry, sl, tp = pos["entry"], pos["sl"], pos["tp"]
     sign = 1 if pos["side"] == "LONG" else -1
@@ -377,7 +397,7 @@ def check_exit(pos, rows):
             outcome, px = "SL", sl
         elif (best - tp) * sign >= 0:
             outcome, px = "TP", tp
-        elif ts - pos["candle_ts"] >= (96 if STRATEGY == "trend" else MAX_HOLD_BARS) * CANDLE_SEC:
+        elif ts - pos["candle_ts"] >= MAX_HOLD_BARS * CANDLE_SEC:
             outcome, px = "TIME", c
         else:
             continue
@@ -429,11 +449,10 @@ def fetch_history(sym: str, days: int):
 
 
 def simulate(rows):
-    """Walk forward candle by candle. Returns [(exit_ts, net_r)]."""
     trades, pos, free_at = [], None, 0
     for i in range(119, len(rows)):
         ts = rows[i][0]
-        if pos:
+        if pos and ts > pos["candle_ts"]:
             done = check_exit(pos, [rows[i]])
             if done:
                 trades.append((done[2], done[1]))
@@ -441,7 +460,7 @@ def simulate(rows):
         if pos is None and ts + CANDLE_SEC >= free_at:
             a = analyze(rows[i - 119 : i + 1])
             if a["plan"]:
-                pos = {**a["plan"], "side": a["side"], "candle_ts": ts}
+                pos = {**a["plan"], "side": a["side"], "candle_ts": ts, "last_eval_ts": ts}
     return trades
 
 
@@ -478,11 +497,10 @@ def main():
     state = empty_state() if args.reset_state else load_state(STATE_PATH)
     cooldowns = state["cooldowns"]
     now_ts = int(time.time())
-    lines = [f"<b>📊 Mini Bot v4 ({STRATEGY})</b>"]
+    lines = [f"<b>📊 Mini Bot v4.1 ({STRATEGY})</b>"]
     data = {s: fetch_klines(s) for s in dict.fromkeys(SYMBOLS)}
     closed_msgs = {}
 
-    # Close positions first so MAX_OPEN does not depend on symbol order
     still = []
     for p in state["open"]:
         rows = data.get(p["symbol"], ([], ""))[0]
@@ -503,7 +521,7 @@ def main():
         if len(rows) < 120:
             lines.append(f"• {name}: داده ناقص (n={len(rows)})")
         else:
-            a = analyze(rows[-120:])  # same window as backtest
+            a = analyze(rows[-120:])
             last_ts = rows[-1][0]
             delay = now_ts - (last_ts + CANDLE_SEC)
             pos = next((x for x in state["open"] if x["symbol"] == sym), None)
