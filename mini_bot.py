@@ -27,7 +27,13 @@ SYMBOLS = [
 STRATEGY = os.getenv("STRATEGY", "trend").lower()  # trend | reversion
 if STRATEGY not in ("trend", "reversion"):
     raise SystemExit("STRATEGY must be trend or reversion")
-STATE_PATH = os.getenv("STATE_PATH_V4", f".mini_bot_state_v4_{STRATEGY}.json")
+
+_default_state = f".mini_bot_state_v4_{STRATEGY}.json"
+STATE_PATH = (
+    os.getenv("STATE_PATH_V4")
+    or os.getenv("STATE_PATH")
+    or _default_state
+)
 
 COOLDOWN_SEC = int(os.getenv("COOLDOWN_SEC", "1800"))
 ATR_MULT = float(os.getenv("ATR_MULT", "1.5"))
@@ -38,10 +44,11 @@ ADX_MAX = float(os.getenv("ADX_MAX", "25"))
 ADX_MIN_TREND = float(os.getenv("ADX_MIN_TREND", "18"))
 BREAKOUT_LOOKBACK = int(os.getenv("BREAKOUT_LOOKBACK", "24"))
 TL_LOOKBACK = int(os.getenv("TL_LOOKBACK", "60"))
+TL_MAX_BELOW_VWAP_PCT = float(os.getenv("TL_MAX_BELOW_VWAP_PCT", "0.015"))
 COST_PCT = float(os.getenv("COST_PCT", "0.0012"))
 MAX_HOLD_BARS = int(os.getenv("MAX_HOLD_BARS", "32"))
 MAX_OPEN = int(os.getenv("MAX_OPEN", "2"))
-MAX_ENTRY_DELAY_SEC = int(os.getenv("MAX_ENTRY_DELAY_SEC", "300"))
+MAX_ENTRY_DELAY_SEC = int(os.getenv("MAX_ENTRY_DELAY_SEC", "1200"))
 ENTRY_BAND_PCT = float(os.getenv("ENTRY_BAND_PCT", "0.004"))
 
 CANDLE_SEC = 900  # 15m
@@ -59,7 +66,7 @@ def _http_get_json(url: str, timeout: int = 12):
     req = urllib.request.Request(
         url,
         headers={
-            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/4.2)",
+            "User-Agent": "Mozilla/5.0 (compatible; mini-bot/4.3)",
             "Accept": "application/json",
         },
     )
@@ -346,7 +353,7 @@ def _swing_highs(rows, lookback=60, win=2):
     offset = len(rows) - len(sub)
     out = []
     for i in range(win, len(sub) - win):
-        h = sub[i][1]  # row is (ts, h, l, c, v)
+        h = sub[i][1]
         if all(h >= sub[i - k][1] for k in range(1, win + 1)) and all(
             h >= sub[i + k][1] for k in range(1, win + 1)
         ):
@@ -357,9 +364,15 @@ def _swing_highs(rows, lookback=60, win=2):
 def analyze_trendline_reclaim(rows, lookback=TL_LOOKBACK):
     """
     Detect a descending trendline breakout + demand/reclaim box + LONG plan
-    matching the ATOMUSDT chart style.
+    matching the ATOMUSDT chart style, guarded against deep below-VWAP downtrends.
     """
     if len(rows) < lookback + 5:
+        return None
+
+    vw = vwap(rows)
+    n = len(rows)
+    _, cur_h, cur_l, price, _ = rows[-1]
+    if price < vw * (1.0 - TL_MAX_BELOW_VWAP_PCT):
         return None
 
     highs = _swing_highs(rows, lookback=lookback, win=2)
@@ -380,10 +393,7 @@ def analyze_trendline_reclaim(rows, lookback=TL_LOOKBACK):
     if slope >= 0:
         return None
 
-    n = len(rows)
-    _, cur_h, cur_l, price, _ = rows[-1]
     _, prev_h, prev_l, prev_c, _ = rows[-2]
-
     line_prev = slope * (n - 2) + intercept
     line_now = slope * (n - 1) + intercept
 
@@ -414,7 +424,7 @@ def analyze_trendline_reclaim(rows, lookback=TL_LOOKBACK):
 
     return {
         "price": price,
-        "vwap": vwap(rows),
+        "vwap": vw,
         "adx": adx,
         "side": "LONG",
         "tag": "TL-Reclaim",
@@ -613,7 +623,7 @@ def main():
     state = empty_state() if args.reset_state else load_state(STATE_PATH)
     cooldowns = state["cooldowns"]
     now_ts = int(time.time())
-    lines = [f"<b>📊 Mini Bot v4.2 ({STRATEGY})</b>"]
+    lines = [f"<b>📊 Mini Bot v4.3 ({STRATEGY})</b>"]
     data = {s: fetch_klines(s) for s in dict.fromkeys(SYMBOLS)}
     closed_msgs = {}
 
